@@ -25,7 +25,7 @@ trusted-device token: transcripts, sending and archiving require it).
 
 ## Keys
 
-`↑/↓` pick · `m`/`Tab` type, `Enter` sends · `Tab`/`Shift+Tab`/`Esc` back to list · `i` interrupt ·
+`↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list · `i` interrupt ·
 `e` rename · `x` archive (or restore in the archived view) · `a` toggle archived view ·
 `o` open on claude.ai · `r` refresh · `q` quit
 

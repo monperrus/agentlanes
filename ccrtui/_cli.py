@@ -1,6 +1,6 @@
 """ccremote-tui command line.
 
-Keys: ↑/↓ pick a session · m or Tab: type a message, Enter sends · Tab, Shift+Tab or Esc: back to the list
+Keys: ↑/↓ pick a session · m or Tab: type a message, Enter sends, Ctrl+J new line · Tab, Shift+Tab or Esc: back to the list
       i interrupt · e rename · x archive/restore · a show archived · o open on claude.ai
       r refresh · q quit
 """

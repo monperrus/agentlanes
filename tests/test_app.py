@@ -10,6 +10,7 @@ from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import DataTable, Input, RichLog
 
 from ccrtui import RemoteSessions
+from ccrtui._app import MessageBox
 
 
 def make(server: FakeServer) -> RemoteSessions:
@@ -44,7 +45,7 @@ async def test_list_transcript_send_interrupt_archive() -> None:
         await until(pilot, lambda: "Which branch?" in log_text(app))
 
         await pilot.press("m")
-        assert isinstance(app.focused, Input)
+        assert isinstance(app.focused, MessageBox)
         await pilot.press(*"main", "enter")
         await until(pilot, lambda: any(e["payload"].get("message", {}).get("content") == "main"
                                        for e in server.sessions[b].inbound))
@@ -109,10 +110,33 @@ async def test_tab_and_shift_tab_jump_between_list_and_input() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         assert isinstance(app.focused, DataTable)
         await pilot.press("tab")
-        assert isinstance(app.focused, Input)
+        assert isinstance(app.focused, MessageBox)
         await pilot.press("tab")
         assert isinstance(app.focused, DataTable)
         await pilot.press("shift+tab")
-        assert isinstance(app.focused, Input)
+        assert isinstance(app.focused, MessageBox)
         await pilot.press("shift+tab")
         assert isinstance(app.focused, DataTable)
+
+
+async def test_message_box_wraps_grows_and_ctrl_j_breaks_line() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    app = make(server)
+    async with app.run_test(size=(60, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        box = app.query_one("#msg", MessageBox)
+        one_line = box.outer_size.height
+        await pilot.press("tab", *"word ")
+        box.insert("word " * 39)  # typing all 200 keys works too, but takes 15 s
+        await pilot.pause()
+        assert box.outer_size.height >= one_line + 3, "200 chars in 60 columns: 4+ rows"
+        await pilot.press("ctrl+j", *"next")
+        assert box.text.endswith("\nnext")
+        await pilot.press("enter")
+        await until(pilot, lambda: any(
+            str(e["payload"].get("message", {}).get("content", "")).endswith("word \nnext")
+            for e in server.sessions[s].inbound))
+        assert box.text == ""
+        await pilot.pause()
+        assert box.outer_size.height == one_line, "shrinks back once sent"

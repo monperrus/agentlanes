@@ -11,12 +11,13 @@ from ccremote import ApiError, CredentialsSource, _api, web_url
 from rich.console import RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical
+from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static
+from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
 from ._model import Entry, SessionRow, age, render_event, select_sessions, seq
 
@@ -37,6 +38,31 @@ def render_entry(e: Entry) -> RenderableType:
     prefix, style = styles.get(e.kind, ("", ""))
     body = "" if e.kind == "turn" else e.text
     return Text(prefix, style=style) + Text(body, style="" if e.kind in ("you", "peer") else style)
+
+
+class MessageBox(TextArea):
+    """Message input: wraps and grows with its text; Enter sends, Ctrl+J breaks the line."""
+
+    class Submitted(Message):
+        def __init__(self, box: MessageBox, value: str) -> None:
+            super().__init__()
+            self.box, self.value = box, value
+
+        @property
+        def control(self) -> MessageBox:
+            return self.box
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Submitted(self, self.text))
+        elif event.key == "ctrl+j":
+            event.stop()
+            event.prevent_default()
+            self.insert("\n")
+        else:
+            await super()._on_key(event)
 
 
 class Prompt(ModalScreen[str | None]):
@@ -67,7 +93,7 @@ class RemoteSessions(App[None]):
     #sessions { height: 40%; }
     #info { height: auto; padding: 0 1; background: $boost; }
     #log { height: 1fr; padding: 0 1; }
-    #msg { dock: bottom; }
+    #msg { dock: bottom; height: auto; max-height: 50%; }
     Prompt { align: center middle; }
     #dialog { width: 70; height: auto; padding: 1 2; border: thick $accent; background: $surface; }
     """
@@ -99,7 +125,10 @@ class RemoteSessions(App[None]):
         yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
         yield Static(id="info")
         yield RichLog(id="log", wrap=True, markup=False, auto_scroll=True)
-        yield Input(placeholder="message to the highlighted session (Enter sends)", id="msg")
+        yield MessageBox(placeholder="message to the highlighted session "
+                                     "(Enter sends, Ctrl+J new line)",
+                         soft_wrap=True, show_line_numbers=False, highlight_cursor_line=False,
+                         id="msg")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -187,12 +216,12 @@ class RemoteSessions(App[None]):
 
     # --- actions ------------------------------------------------------------------
 
-    @on(Input.Submitted, "#msg")
-    def submit(self, ev: Input.Submitted) -> None:
+    @on(MessageBox.Submitted, "#msg")
+    def submit(self, ev: MessageBox.Submitted) -> None:
         text = ev.value.strip()
         if not text or not self.current:
             return
-        ev.input.value = ""
+        ev.box.clear()
         self.send(self.current, text)
 
     @work(thread=True, group="send")
@@ -272,7 +301,7 @@ class RemoteSessions(App[None]):
             webbrowser.open(web_url(self.current))
 
     def action_focus_input(self) -> None:
-        self.query_one("#msg", Input).focus()
+        self.query_one("#msg", MessageBox).focus()
 
     def action_focus_list(self) -> None:
         self.query_one("#sessions", DataTable).focus()
@@ -282,7 +311,7 @@ class RemoteSessions(App[None]):
         skipping the transcript. Dialogs keep the normal focus chain."""
         if self.screen is not self.screen_stack[0]:
             self.screen.focus_next()
-        elif isinstance(self.focused, Input):
+        elif isinstance(self.focused, MessageBox):
             self.action_focus_list()
         else:
             self.action_focus_input()
