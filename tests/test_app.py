@@ -159,3 +159,43 @@ async def test_blank_line_between_messages_and_tool_calls_not_results() -> None:
         lines = [line.text.strip() for line in app.query_one("#log", RichLog).lines]
         assert lines == ["first", "", "second", "", "🔧 Bash ls", "↳ ls out",
                          "", "🔧 Bash pwd", "↳ pwd out"]
+
+
+async def test_polling_appends_without_clearing_transcript_or_table() -> None:
+    server = FakeServer()
+    a = server.add_session("a", status_bucket="blocked")
+    b = server.add_session("b", status_bucket="completed")
+    server.worker_send(b, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "old"}]}})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == a)
+        await pilot.press("down")
+        await until(pilot, lambda: "old" in log_text(app))
+        log, table = app.query_one("#log", RichLog), app.query_one("#sessions", DataTable)
+        clears = {"log": 0, "table": 0}
+        log_clear, table_clear = log.clear, table.clear
+
+        def count_log() -> RichLog:
+            clears["log"] += 1
+            return log_clear()
+
+        def count_table(columns: bool = False) -> DataTable[object]:
+            clears["table"] += 1
+            return table_clear(columns)
+
+        log.clear = count_log  # type: ignore[method-assign]
+        table.clear = count_table  # type: ignore[method-assign]
+        server.worker_send(b, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "new"}]}})
+        await until(pilot, lambda: "new" in log_text(app))
+        await asyncio.sleep(1.0)  # five more polls
+        assert app.current == b and log_text(app).count("old") == 1
+        assert clears == {"log": 0, "table": 0}
+
+        server.sessions[a].extra["status_bucket"] = "completed"  # b now sorts first
+        server.sessions[b].extra["status_bucket"] = "blocked"
+        await until(pilot, lambda: [r.id for r in app.rows] == [b, a])
+        await asyncio.sleep(0.5)
+        assert app.current == b and table.cursor_row == 0
+        assert clears["log"] == 0 and clears["table"] == 1, "one rebuild for the new order"

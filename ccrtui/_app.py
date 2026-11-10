@@ -156,17 +156,27 @@ class RemoteSessions(App[None]):
     def _show_rows(self, rows: list[SessionRow]) -> None:
         t = self.query_one("#sessions", DataTable)
         keep = self.current
+        same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
-        t.clear()
-        for r in rows:
-            t.add_row(r.dot, r.state, r.title[:40],
-                      "" if r.context_pct is None else f"{r.context_pct}%",
-                      age(r.last_event_at), r.summary[:120], key=r.id)
+        if same_order:  # the usual poll: rewrite cells in place, no clear, no cursor jump
+            for r in rows:
+                for col, value in zip(t.columns, self._cells(r), strict=True):
+                    t.update_cell(r.id, col, value)
+        else:
+            t.clear()
+            for r in rows:
+                t.add_row(*self._cells(r), key=r.id)
         self.sub_title = f"{len(rows)} {'archived' if self.show_archived else 'live'} sessions"
         ids = [r.id for r in rows]
         if keep in ids:
             t.move_cursor(row=ids.index(keep))
         self._show_info()
+
+    @staticmethod
+    def _cells(r: SessionRow) -> tuple[str, ...]:
+        return (r.dot, r.state, r.title[:40],
+                "" if r.context_pct is None else f"{r.context_pct}%",
+                age(r.last_event_at), r.summary[:120])
 
     def _row(self, sid: str | None) -> SessionRow | None:
         return next((r for r in self.rows if r.id == sid), None)
@@ -183,6 +193,8 @@ class RemoteSessions(App[None]):
 
     @on(DataTable.RowHighlighted, "#sessions")
     def highlighted(self, ev: DataTable.RowHighlighted) -> None:
+        if ev.cursor_row != ev.data_table.cursor_row:
+            return  # stale: the cursor moved again (e.g. list rebuilt) before we got here
         sid = ev.row_key.value
         if sid and sid != self.current:
             self.current, self.last_seq = sid, 0
