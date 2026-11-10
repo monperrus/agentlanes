@@ -49,6 +49,8 @@ async def test_list_transcript_send_interrupt_archive() -> None:
         await pilot.press(*"main", "enter")
         await until(pilot, lambda: any(e["payload"].get("message", {}).get("content") == "main"
                                        for e in server.sessions[b].inbound))
+        sent = next(e for e in server.sessions[b].inbound if e["event_type"] == "user")
+        assert sent["payload"]["client_platform"] == "web_claude_ai", "else CC sees a peer"
         await until(pilot, lambda: "📱 you main" in log_text(app))
 
         server.worker_send(b, {"type": "assistant", "message": {"content": [
@@ -199,3 +201,64 @@ async def test_polling_appends_without_clearing_transcript_or_table() -> None:
         await asyncio.sleep(0.5)
         assert app.current == b and table.cursor_row == 0
         assert clears["log"] == 0 and clears["table"] == 1, "one rebuild for the new order"
+
+
+def can_use_tool(rid: str, tool: str, inp: dict[str, object]) -> dict[str, object]:
+    return {"type": "control_request", "request_id": rid, "request": {
+        "subtype": "can_use_tool", "tool_name": tool, "tool_use_id": f"tu-{rid}", "input": inp}}
+
+
+def answers(server: FakeServer, sid: str) -> dict[str, dict[str, object]]:
+    return {e["payload"]["response"]["request_id"]: e["payload"]["response"]["response"]
+            for e in server.sessions[sid].inbound if e["event_type"] == "control_response"}
+
+
+async def test_allow_deny_and_answer_permission_prompts() -> None:
+    server = FakeServer()
+    s = server.add_session("s", worker_status="requires_action")
+    server.worker_send(s, can_use_tool("r1", "Bash", {"command": "make"}))
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        banner = app.query_one("#pending")
+        await until(pilot, lambda: "r1" in app.pending)
+        assert banner.display and "✋ Bash" in str(banner.render())
+        await pilot.press("y")
+        await until(pilot, lambda: "r1" in answers(server, s))
+        assert answers(server, s)["r1"] == {"behavior": "allow", "toolUseID": "tu-r1",
+                                            "tool_name": "Bash",
+                                            "updatedInput": {"command": "make"}}
+        await until(pilot, lambda: not banner.display)
+
+        server.worker_send(s, can_use_tool("r2", "Bash", {"command": "rm -rf /"}))
+        await until(pilot, lambda: "r2" in app.pending)
+        await pilot.press("n", *"too risky", "enter")
+        await until(pilot, lambda: "r2" in answers(server, s))
+        assert answers(server, s)["r2"]["behavior"] == "deny"
+        assert answers(server, s)["r2"]["message"] == "too risky"
+
+        q = {"question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}
+        server.worker_send(s, can_use_tool("r3", "AskUserQuestion", {"questions": [q]}))
+        await until(pilot, lambda: "r3" in app.pending)
+        await pilot.press("y", "2", "enter")
+        await until(pilot, lambda: "r3" in answers(server, s))
+        assert answers(server, s)["r3"]["updatedInput"] == {
+            "questions": [q], "answers": {"Which?": "B"}, "annotations": {}}
+
+        server.worker_send(s, can_use_tool("r4", "Bash", {"command": "ls"}))
+        await until(pilot, lambda: "r4" in app.pending)
+        server.worker_send(s, {"type": "control_cancel_request", "request_id": "r4"})
+        await until(pilot, lambda: not app.pending and not banner.display)
+
+
+async def test_polling_while_a_dialog_is_open_does_not_crash() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("e")
+        server.worker_send(s, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "while dialog open"}]}})
+        await asyncio.sleep(1.0)  # five polls behind the dialog
+        await pilot.press("escape")
+        await until(pilot, lambda: "while dialog open" in log_text(app))

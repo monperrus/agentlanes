@@ -1,7 +1,7 @@
 """ccremote-tui command line.
 
 Keys: ↑/↓ pick a session · m or Tab: type a message, Enter sends, Ctrl+J new line · Tab, Shift+Tab or Esc: back to the list
-      i interrupt · e rename · x archive/restore · a show archived · o open on claude.ai
+      y allow or answer a permission prompt · n deny it · i interrupt · e rename · x archive/restore · a show archived · o open on claude.ai
       r refresh · q quit
 """
 
@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 import httpx
-from ccremote import from_file
+from ccremote import _api, from_file
 
 from ._app import RemoteSessions
 
@@ -26,6 +26,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--credentials", type=Path,
                    help="Claude Code credentials file (default ~/.claude/.credentials.json, "
                         "or $CCREMOTE_CREDENTIALS)")
+    p.add_argument("--platform", default="web_claude_ai", choices=_api.HUMAN_PLATFORMS,
+                   help="client platform announced when sending; Claude Code treats the "
+                        "text as typed by you in that app (default web_claude_ai)")
     return p
 
 
@@ -38,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ no claude.ai login usable: {err!r}", file=sys.stderr)
         return 1
     with httpx.Client(timeout=20) as http:
-        RemoteSessions(http, creds, a.interval, a.history).run()
+        RemoteSessions(http, creds, a.interval, a.history, a.platform).run()
     return 0
 
 

@@ -80,3 +80,42 @@ def test_render_permission_and_interrupt() -> None:
     assert render_event(perm) == [Entry("permission", "rm -rf build", who="Bash")]
     stop = ev("client", {"type": "control_request", "request": {"subtype": "interrupt"}})
     assert render_event(stop)[0].kind == "you"
+
+
+def test_permission_lifecycle() -> None:
+    from ccrtui._model import track_permission
+
+    pending: dict[str, object] = {}
+    ask = ev("worker", {"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "tu1",
+        "input": {"command": "ls"}}})
+    track_permission(pending, ask)  # type: ignore[arg-type]
+    assert list(pending) == ["r1"]
+    track_permission(pending, ev("worker", {  # type: ignore[arg-type]
+        "type": "control_response", "response": {"request_id": "other"}}))
+    assert list(pending) == ["r1"]
+    track_permission(pending, ev("client", {  # type: ignore[arg-type]
+        "type": "control_response", "response": {"request_id": "r1"}}))
+    assert pending == {}
+    track_permission(pending, ask)  # type: ignore[arg-type]
+    track_permission(pending, ev("worker", {  # type: ignore[arg-type]
+        "type": "control_cancel_request", "request_id": "r1"}))
+    assert pending == {}, "answered in the terminal"
+
+
+def test_allow_deny_and_question_answers() -> None:
+    from ccrtui._model import Permission, allow, answer_for, deny
+
+    p = Permission("r1", "Bash", "tu1", {"command": "ls"})
+    assert allow(p) == {"behavior": "allow", "toolUseID": "tu1", "tool_name": "Bash",
+                        "updatedInput": {"command": "ls"}}
+    assert deny(p, "no")["message"] == "no" and deny(p, "")["message"]
+    q = {"question": "Which?", "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}]}
+    assert answer_for(q, "2") == "B"
+    assert answer_for(q, "1,3") == "1,3", "several numbers only for multiSelect"
+    assert answer_for({**q, "multiSelect": True}, "1, 3") == "A, C"
+    assert answer_for(q, "9") == "9" and answer_for(q, " my own ") == "my own"
+    qa = Permission("r2", "AskUserQuestion", "tu2", {"questions": [q]})
+    assert qa.is_question and qa.describe() == "Which?"
+    assert allow(qa, {"Which?": "B"})["updatedInput"] == {
+        "questions": [q], "answers": {"Which?": "B"}, "annotations": {}}

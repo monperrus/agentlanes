@@ -25,11 +25,22 @@ trusted-device token: transcripts, sending and archiving require it).
 
 ## Keys
 
+`y` allow (or answer a question) · `n` deny, with an optional reason for Claude ·
 `↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list · `i` interrupt ·
 `e` rename · `x` archive (or restore in the archived view) · `a` toggle archived view ·
 `o` open on claude.ai · `r` refresh · `q` quit
 
-Permission prompts (✋) are shown but not answerable here yet.
+## Permission prompts and questions
+
+When the open session waits on a tool permission, a yellow bar shows it:
+`✋ Bash: rm -rf build   y allow · n deny`. `y` allows; `n` asks for an optional reason
+that Claude gets. For an `AskUserQuestion` (❓) `y` opens the question: type an option
+number (`1,3` when several are allowed) or your own answer. A prompt answered elsewhere
+(terminal, phone) disappears on the next poll.
+
+Messages, interrupts and answers are sent with `anthropic-client-platform: web_claude_ai`
+(`--platform` to change). Without it Claude Code takes them as coming from another Claude
+session, not from you.
 
 ## Development
 

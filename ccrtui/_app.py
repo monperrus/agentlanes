@@ -4,6 +4,7 @@ an input line to talk to it. Network calls run in worker threads."""
 from __future__ import annotations
 
 import webbrowser
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import httpx
@@ -15,11 +16,24 @@ from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Vertical
+from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from ._model import Entry, SessionRow, age, render_event, select_sessions, seq
+from ._model import (
+    Entry,
+    Permission,
+    SessionRow,
+    age,
+    allow,
+    answer_for,
+    deny,
+    render_event,
+    select_sessions,
+    seq,
+    track_permission,
+)
 
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
@@ -66,6 +80,51 @@ class MessageBox(TextArea):
             await super()._on_key(event)
 
 
+class AskScreen(ModalScreen[dict[str, str] | None]):
+    """AskUserQuestion: one question at a time; dismisses with question → answer."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, questions: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.questions = questions
+        self.answers: dict[str, str] = {}
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(id="question")
+            yield Input(placeholder="option number(s), or your own answer", id="answer")
+
+    def on_mount(self) -> None:
+        self._show()
+
+    def _show(self) -> None:
+        q = self.questions[len(self.answers)]
+        text = Text(q.get("question", ""), style="bold")
+        for i, o in enumerate(q.get("options") or [], 1):
+            text.append(f"\n{i}. {o.get('label', '')}", style="cyan")
+            if o.get("description"):
+                text.append(f"\n   {o['description']}", style="dim")
+        if q.get("multiSelect"):
+            text.append("\n(several: 1,3)", style="dim")
+        self.query_one("#question", Static).update(text)
+
+    @on(Input.Submitted)
+    def done(self, ev: Input.Submitted) -> None:
+        if not ev.value.strip():
+            return
+        q = self.questions[len(self.answers)]
+        self.answers[q.get("question", "")] = answer_for(q, ev.value)
+        ev.input.value = ""
+        if len(self.answers) == len(self.questions):
+            self.dismiss(self.answers)
+        else:
+            self._show()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class Prompt(ModalScreen[str | None]):
     """One-line question; dismisses with the answer, or None on escape."""
 
@@ -93,6 +152,7 @@ class RemoteSessions(App[None]):
     CSS = """
     #sessions { height: 40%; }
     #info { height: auto; padding: 0 1; background: $boost; }
+    #pending { height: auto; padding: 0 1; background: $warning 30%; display: none; }
     #log { height: 1fr; padding: 0 1; }
     #msg { dock: bottom; height: auto; max-height: 50%; }
     Prompt { align: center middle; }
@@ -106,6 +166,8 @@ class RemoteSessions(App[None]):
         Binding("e", "rename", "Rename"),
         Binding("x", "archive", "Archive/restore"),
         Binding("o", "open_web", "Open web"),
+        Binding("y", "allow", "Allow/answer"),
+        Binding("n", "deny", "Deny"),
         Binding("m", "focus_input", "Message"),
         Binding("escape", "focus_list", "List", show=False),
         Binding("tab", "toggle_focus", "List/message", show=False, priority=True),
@@ -113,18 +175,21 @@ class RemoteSessions(App[None]):
     ]
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
-                 history: int = 100) -> None:
+                 history: int = 100, platform: str = "web_claude_ai") -> None:
         super().__init__()
+        self.platform = platform  # anthropic-client-platform: Claude Code takes us for a person
         self.http, self.creds = http, creds
         self.interval, self.history = interval, history
         self.show_archived = False
         self.rows: list[SessionRow] = []
         self.current: str | None = None  # session whose transcript is shown
         self.last_seq = 0
+        self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
 
     def compose(self) -> ComposeResult:
         yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
         yield Static(id="info")
+        yield Static(id="pending")
         yield RichLog(id="log", wrap=True, markup=False, auto_scroll=True)
         yield MessageBox(placeholder="message to the highlighted session "
                                      "(Enter sends, Ctrl+J new line)",
@@ -140,6 +205,20 @@ class RemoteSessions(App[None]):
 
     # --- data ----------------------------------------------------------------
 
+    def _later(self, fn: Callable[..., object], *args: object) -> None:
+        """Run *fn* on the UI thread from a worker thread. A fetch that lands while the
+        app shuts down has no screen left to draw on: drop it."""
+        def guarded() -> None:
+            try:
+                fn(*args)
+            except NoMatches:
+                pass
+        try:
+            self.call_from_thread(guarded)
+        except RuntimeError:  # app no longer running
+            pass
+
+
     def _fail(self, err: Exception) -> None:
         msg = f"{err.status} {err.reason or ''}" if isinstance(err, ApiError) else str(err)
         self.notify(f"❌ {msg}"[:300], severity="error")
@@ -149,9 +228,9 @@ class RemoteSessions(App[None]):
         try:
             raw = _api.list_sessions(self.http, self.creds())
         except (ApiError, httpx.HTTPError) as err:
-            self.call_from_thread(self._fail, err)
+            self._later(self._fail, err)
             return
-        self.call_from_thread(self._show_rows, select_sessions(raw, self.show_archived))
+        self._later(self._show_rows, select_sessions(raw, self.show_archived))
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
         t = self.query_one("#sessions", DataTable)
@@ -198,6 +277,8 @@ class RemoteSessions(App[None]):
         sid = ev.row_key.value
         if sid and sid != self.current:
             self.current, self.last_seq = sid, 0
+            self.pending.clear()
+            self._show_pending()
             self.query_one("#log", RichLog).clear()
             self._show_info()
             self.load_events(sid, self.history)
@@ -207,9 +288,9 @@ class RemoteSessions(App[None]):
         try:
             evs = _api.list_events(self.http, self.creds(), sid, limit=limit, order="desc")
         except (ApiError, httpx.HTTPError) as err:
-            self.call_from_thread(self._fail, err)
+            self._later(self._fail, err)
             return
-        self.call_from_thread(self._append, sid, evs)
+        self._later(self._append, sid, evs)
 
     def _append(self, sid: str, events: list[dict[str, Any]]) -> None:
         if sid != self.current:  # the user moved on while we fetched
@@ -219,10 +300,29 @@ class RemoteSessions(App[None]):
             if seq(ev) <= self.last_seq:
                 continue
             self.last_seq = seq(ev)
+            track_permission(self.pending, ev)
             for entry in render_event(ev):
                 if entry.kind not in ATTACHED and log.lines:
                     log.write(Text(""))
                 log.write(render_entry(entry))
+        self._show_pending()
+
+    def _first_pending(self) -> Permission | None:
+        return next(iter(self.pending.values()), None)
+
+    def _show_pending(self) -> None:
+        w = self.query_one("#pending", Static)
+        perm = self._first_pending()
+        w.display = perm is not None
+        if perm is None:
+            return
+        more = f"  (+{len(self.pending) - 1} more)" if len(self.pending) > 1 else ""
+        if perm.is_question:
+            w.update(Text.assemble(("❓ asks: ", "bold"), perm.describe(),
+                                   ("   y answer · n dismiss" + more, "bold")))
+        else:
+            w.update(Text.assemble((f"✋ {perm.tool_name}: ", "bold"), perm.describe(),
+                                   ("   y allow · n deny" + more, "bold")))
 
     def poll(self) -> None:
         self.action_refresh()
@@ -242,11 +342,12 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="send")
     def send(self, sid: str, text: str) -> None:
         try:
-            _api.send_user_message(self.http, self.creds(), sid, text)
+            _api.send_user_message(self.http, self.creds(), sid, text,
+                                   client_platform=self.platform)
         except (ApiError, httpx.HTTPError) as err:
-            self.call_from_thread(self._fail, err)
+            self._later(self._fail, err)
             return
-        self.call_from_thread(self.load_events, sid, POLL_EVENTS)
+        self._later(self.load_events, sid, POLL_EVENTS)
 
     @work(thread=True, group="send")
     def action_interrupt(self) -> None:
@@ -254,15 +355,59 @@ class RemoteSessions(App[None]):
         if not sid:
             return
         try:
-            _api.send_control_request(self.http, self.creds(), sid, {"subtype": "interrupt"})
+            _api.send_control_request(self.http, self.creds(), sid, {"subtype": "interrupt"},
+                                      client_platform=self.platform)
         except (ApiError, httpx.HTTPError) as err:
-            self.call_from_thread(self._fail, err)
+            self._later(self._fail, err)
             return
-        self.call_from_thread(self.notify, "⏹ interrupt sent")
+        self._later(self.notify, "⏹ interrupt sent")
+
+    def action_allow(self) -> None:
+        sid, perm = self.current, self._first_pending()
+        if sid is None or perm is None:
+            return
+        if not perm.is_question:
+            self._answer(sid, perm, allow(perm))
+            return
+
+        def answered(answers: dict[str, str] | None) -> None:
+            if answers is not None:
+                self._answer(sid, perm, allow(perm, answers))
+
+        self.push_screen(AskScreen(perm.questions), answered)
+
+    def action_deny(self) -> None:
+        sid, perm = self.current, self._first_pending()
+        if sid is None or perm is None:
+            return
+
+        def answered(reason: str | None) -> None:
+            if reason is not None:
+                self._answer(sid, perm, deny(perm, reason.strip()))
+
+        self.push_screen(Prompt(f"deny {perm.tool_name}: reason for Claude (optional)"),
+                         answered)
+
+    def _answer(self, sid: str, perm: Permission, response: dict[str, Any]) -> None:
+        self.pending.pop(perm.request_id, None)
+        self._show_pending()
+        self._send_answer(sid, perm, response)
+
+    @work(thread=True, group="send")
+    def _send_answer(self, sid: str, perm: Permission, response: dict[str, Any]) -> None:
+        try:
+            _api.send_control_response(self.http, self.creds(), sid, perm.request_id, response,
+                                       client_platform=self.platform)
+        except (ApiError, httpx.HTTPError) as err:
+            self._later(self._fail, err)
+            return
+        self._later(self.load_events, sid, POLL_EVENTS)
 
     def action_toggle_archived(self) -> None:
         self.show_archived = not self.show_archived
         self.current = None
+        self.pending.clear()
+        self._show_pending()
         self.query_one("#log", RichLog).clear()
         self.action_refresh()
 
@@ -286,10 +431,10 @@ class RemoteSessions(App[None]):
             else:
                 _api.archive_session(self.http, self.creds(), sid)
         except (ApiError, httpx.HTTPError) as err:
-            self.call_from_thread(self._fail, err)
+            self._later(self._fail, err)
             return
-        self.call_from_thread(self.notify, "📦 archived" if not restore else "♻️ restored")
-        self.call_from_thread(self.action_refresh)
+        self._later(self.notify, "📦 archived" if not restore else "♻️ restored")
+        self._later(self.action_refresh)
 
     def action_rename(self) -> None:
         r = self._row(self.current)
@@ -307,9 +452,9 @@ class RemoteSessions(App[None]):
         try:
             _api.update_session(self.http, self.creds(), sid, {"title": title})
         except (ApiError, httpx.HTTPError) as err:
-            self.call_from_thread(self._fail, err)
+            self._later(self._fail, err)
             return
-        self.call_from_thread(self.action_refresh)
+        self._later(self.action_refresh)
 
     def action_open_web(self) -> None:
         if self.current:

@@ -195,3 +195,74 @@ def render_event(ev: Json) -> list[Entry]:
 
 def seq(ev: Json) -> int:
     return int(ev.get("sequence_num") or 0)
+
+
+# --- permission prompts ---------------------------------------------------------
+
+@dataclass(frozen=True)
+class Permission:
+    """A worker `can_use_tool` request still waiting for an answer."""
+
+    request_id: str
+    tool_name: str
+    tool_use_id: str
+    input: Json
+
+    @property
+    def is_question(self) -> bool:
+        return self.tool_name == "AskUserQuestion"
+
+    @property
+    def questions(self) -> list[Json]:
+        q = self.input.get("questions")
+        return [x for x in q if isinstance(x, dict)] if isinstance(q, list) else []
+
+    def describe(self) -> str:
+        if self.is_question:
+            return " / ".join(q.get("question", "") for q in self.questions)
+        return _clip(tool_summary(self.input))
+
+
+def track_permission(pending: dict[str, Permission], ev: Json) -> None:
+    """Update *pending* (by request_id) with one event: a worker `can_use_tool` opens a
+    request; any `control_response` (phone or terminal) or `control_cancel_request`
+    with its request_id closes it."""
+    p = ev.get("payload") or {}
+    t = p.get("type")
+    if t == "control_request" and ev.get("source") == "worker":
+        req = p.get("request") or {}
+        if req.get("subtype") == "can_use_tool" and p.get("request_id"):
+            pending[p["request_id"]] = Permission(p["request_id"], req.get("tool_name", ""),
+                                                  req.get("tool_use_id", ""),
+                                                  req.get("input") or {})
+    elif t == "control_response":
+        pending.pop((p.get("response") or {}).get("request_id", ""), None)
+    elif t == "control_cancel_request":
+        pending.pop(p.get("request_id", ""), None)
+
+
+def allow(perm: Permission, answers: dict[str, str] | None = None) -> Json:
+    """`can_use_tool` answer, as the phone sends it (✅ seen live). *answers* fills an
+    AskUserQuestion: question text → chosen label or free text."""
+    updated = dict(perm.input)
+    if answers is not None:
+        updated["answers"] = answers
+        updated.setdefault("annotations", {})
+    return {"behavior": "allow", "toolUseID": perm.tool_use_id, "tool_name": perm.tool_name,
+            "updatedInput": updated}
+
+
+def deny(perm: Permission, message: str) -> Json:
+    return {"behavior": "deny", "toolUseID": perm.tool_use_id, "tool_name": perm.tool_name,
+            "message": message or "The user denied this from ccremote-tui."}
+
+
+def answer_for(question: Json, reply: str) -> str:
+    """'2' → label of option 2; '1,3' → labels joined (multiSelect); anything else is
+    free text."""
+    opts = [o.get("label", "") for o in question.get("options") or [] if isinstance(o, dict)]
+    parts = [x.strip() for x in reply.split(",")]
+    numbers = all(x.isdigit() and 1 <= int(x) <= len(opts) for x in parts)
+    if numbers and (len(parts) == 1 or question.get("multiSelect")):
+        return ", ".join(opts[int(x) - 1] for x in parts)
+    return reply.strip()
