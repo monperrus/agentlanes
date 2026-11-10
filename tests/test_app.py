@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
-from textual.widgets import DataTable, Input, RichLog
+from textual.widgets import DataTable, Input, RichLog, Static
 
 from ccrtui import RemoteSessions
 from ccrtui._app import MessageBox
@@ -274,3 +274,22 @@ async def test_session_list_and_transcript_side_by_side() -> None:
         assert table.right <= log.x  # list on the left, transcript on the right
         assert table.height > 30 and log.height > 20  # both span most of the height
         assert msg.x >= log.x and msg.y >= log.bottom  # message box under the transcript
+
+
+async def test_session_columns_age_and_idle_no_status() -> None:
+    server = FakeServer()
+    server.add_session("alpha", created_at="2020-01-01T00:00:00Z",
+                       last_event_at="2020-01-02T00:00:00Z",
+                       external_metadata={"post_turn_summary": {"needs_action": "Q9.9?"},
+                                          "context_usage": {"used_tokens": 1, "max_tokens": 4}})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: table.row_count == 1 and app.current is not None)
+        assert [str(c.label) for c in table.columns.values()] == ["", "", "title", "age", "idle"]
+        cells = [str(c) for c in table.get_row_at(0)]
+        assert cells[2] == "alpha" and cells[3].endswith("d") and cells[4].endswith("d")
+        assert int(cells[3][:-1]) == int(cells[4][:-1]) + 1  # created a day before last event
+        assert table.region.width <= 64, "no status column: narrow list"
+        info = str(app.query_one("#info", Static).render())
+        assert "ctx 25%" in info and "Q9.9?" in info

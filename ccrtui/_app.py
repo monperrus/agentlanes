@@ -150,7 +150,7 @@ class Prompt(ModalScreen[str | None]):
 class RemoteSessions(App[None]):
     TITLE = "Claude Remote Control"
     CSS = """
-    #sessions { width: 45%; height: 1fr; }
+    #sessions { width: 64; max-width: 50%; height: 1fr; }
     #right { width: 1fr; height: 1fr; }
     #info { height: auto; padding: 0 1; background: $boost; }
     #pending { height: auto; padding: 0 1; background: $warning 30%; display: none; }
@@ -202,7 +202,7 @@ class RemoteSessions(App[None]):
 
     def on_mount(self) -> None:
         t = self.query_one("#sessions", DataTable)
-        t.add_columns("", "", "title", "ctx", "age", "needs / status")
+        t.add_columns("", "", "title", "age", "idle")
         self.action_refresh()
         self.set_interval(self.interval, self.poll)
 
@@ -256,9 +256,7 @@ class RemoteSessions(App[None]):
 
     @staticmethod
     def _cells(r: SessionRow) -> tuple[str, ...]:
-        return (r.dot, r.state, r.title[:40],
-                "" if r.context_pct is None else f"{r.context_pct}%",
-                age(r.last_event_at), r.summary[:120])
+        return (r.dot, r.state, r.title[:40], age(r.created_at), age(r.last_event_at))
 
     def _row(self, sid: str | None) -> SessionRow | None:
         return next((r for r in self.rows if r.id == sid), None)
@@ -270,7 +268,8 @@ class RemoteSessions(App[None]):
             info.update("")
             return
         status = r.worker_status or "?"
-        info.update(Text.assemble((f"{r.dot} {r.title}", "bold"), f"  {r.id}  {status}  ",
+        ctx = "" if r.context_pct is None else f"ctx {r.context_pct}%  "
+        info.update(Text.assemble((f"{r.dot} {r.title}", "bold"), f"  {r.id}  {status}  {ctx}",
                                   (r.summary, "italic")))
 
     @on(DataTable.RowHighlighted, "#sessions")

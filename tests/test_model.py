@@ -13,7 +13,8 @@ def sess(sid: str, **kw: object) -> dict[str, object]:
 
 def test_select_puts_waiting_sessions_first_and_hides_others() -> None:
     raw = [
-        sess("done", status_bucket="completed", last_event_at="2026-11-10T10:00:00Z"),
+        sess("done", status_bucket="completed", last_event_at="2026-11-10T10:00:00Z",
+             created_at="2026-11-01T10:00:00Z"),
         sess("old", status="archived"),
         sess("cloud", environment_kind="byoc"),
         sess("ask", worker_status="requires_action", last_event_at="2026-11-01T00:00:00Z"),
@@ -25,6 +26,7 @@ def test_select_puts_waiting_sessions_first_and_hides_others() -> None:
     assert [r.id for r in rows] == ["ask", "blocked", "done"]
     assert (rows[0].state, rows[1].state, rows[2].state) == ("✋", "❓", "✅")
     assert rows[1].summary == "Q1.1 pick" and rows[1].context_pct == 25
+    assert rows[2].created_at == "2026-11-01T10:00:00Z" and rows[0].created_at == ""
     assert [r.id for r in select_sessions(raw, show_archived=True)] == ["old"]
 
 

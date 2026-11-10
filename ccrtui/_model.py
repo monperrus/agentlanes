@@ -33,6 +33,7 @@ class SessionRow:
     summary: str
     last_event_at: str
     context_pct: int | None
+    created_at: str = ""
 
     @property
     def state(self) -> str:
@@ -72,6 +73,7 @@ def session_row(d: Json) -> SessionRow:
         summary=pts.get("needs_action") or pts.get("status_detail") or "",
         last_event_at=d.get("last_event_at") or d.get("updated_at") or "",
         context_pct=pct,
+        created_at=d.get("created_at") or "",
     )
 
 
