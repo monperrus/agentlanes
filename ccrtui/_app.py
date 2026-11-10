@@ -22,6 +22,7 @@ from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, Te
 from ._model import Entry, SessionRow, age, render_event, select_sessions, seq
 
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
+ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
 
 def render_entry(e: Entry) -> RenderableType:
@@ -207,6 +208,8 @@ class RemoteSessions(App[None]):
                 continue
             self.last_seq = seq(ev)
             for entry in render_event(ev):
+                if entry.kind not in ATTACHED and log.lines:
+                    log.write(Text(""))
                 log.write(render_entry(entry))
 
     def poll(self) -> None:

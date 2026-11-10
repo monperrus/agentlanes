@@ -140,3 +140,22 @@ async def test_message_box_wraps_grows_and_ctrl_j_breaks_line() -> None:
         assert box.text == ""
         await pilot.pause()
         assert box.outer_size.height == one_line, "shrinks back once sent"
+
+
+async def test_blank_line_between_messages_and_tool_calls_not_results() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    for text in ("first", "second"):
+        server.worker_send(s, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": text}]}})
+    for cmd in ("ls", "pwd"):
+        server.worker_send(s, {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": cmd}}]}})
+        server.worker_send(s, {"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": f"{cmd} out"}]}})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: "pwd out" in log_text(app))
+        lines = [line.text.strip() for line in app.query_one("#log", RichLog).lines]
+        assert lines == ["first", "", "second", "", "🔧 Bash ls", "↳ ls out",
+                         "", "🔧 Bash pwd", "↳ pwd out"]
