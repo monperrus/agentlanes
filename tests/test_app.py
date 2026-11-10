@@ -100,3 +100,19 @@ async def test_late_events_of_a_session_left_behind_are_dropped() -> None:
         app._append("cse_other", [{"source": "worker", "sequence_num": "99", "payload": {
             "type": "assistant", "message": {"content": [{"type": "text", "text": "stale"}]}}}])
         assert "stale" not in log_text(app) and app.last_seq < 99
+
+
+async def test_tab_and_shift_tab_jump_between_list_and_input() -> None:
+    server = FakeServer()
+    server.add_session("s")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        assert isinstance(app.focused, DataTable)
+        await pilot.press("tab")
+        assert isinstance(app.focused, Input)
+        await pilot.press("tab")
+        assert isinstance(app.focused, DataTable)
+        await pilot.press("shift+tab")
+        assert isinstance(app.focused, Input)
+        await pilot.press("shift+tab")
+        assert isinstance(app.focused, DataTable)

@@ -81,6 +81,8 @@ class RemoteSessions(App[None]):
         Binding("o", "open_web", "Open web"),
         Binding("m", "focus_input", "Message"),
         Binding("escape", "focus_list", "List", show=False),
+        Binding("tab", "toggle_focus", "List/message", show=False, priority=True),
+        Binding("shift+tab", "toggle_focus", "List/message", show=False, priority=True),
     ]
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
@@ -274,3 +276,13 @@ class RemoteSessions(App[None]):
 
     def action_focus_list(self) -> None:
         self.query_one("#sessions", DataTable).focus()
+
+    def action_toggle_focus(self) -> None:
+        """Tab / Shift+Tab: jump between the session list and the message input,
+        skipping the transcript. Dialogs keep the normal focus chain."""
+        if self.screen is not self.screen_stack[0]:
+            self.screen.focus_next()
+        elif isinstance(self.focused, Input):
+            self.action_focus_list()
+        else:
+            self.action_focus_input()
