@@ -1,0 +1,42 @@
+# ccremote-tui
+
+Terminal UI over your Claude Code **Remote Control** sessions (the ones you see in
+the Claude app / claude.ai/code): list them, read their transcripts live, send
+messages, interrupt, rename, archive. Built on
+[`ccremote`](../claude-remote-control) (unofficial, reverse-engineered API).
+
+```
+uv venv && uv pip install -e '.[dev]'     # pulls ../claude-remote-control editable
+ccremote-tui [--interval 5] [--history 100] [--credentials PATH]
+```
+
+Needs the claude.ai login of Claude Code (`~/.claude/.credentials.json`, with its
+trusted-device token: transcripts, sending and archiving require it).
+
+## Screen
+
+- Top: Remote Control sessions, the ones waiting for you first (✋ permission, ❓ blocked,
+  👀 review ready, ⚙️ running, ✅ done), then most recent. 🟢 = a Claude Code process is
+  attached, ⚪ = none (messages queue until one attaches). `ctx` = context window used.
+- Middle: the highlighted session's state and its `post_turn_summary`.
+- Bottom: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
+  other sessions, ⌨️ prompts typed in the terminal, Claude's text as Markdown,
+  🔧 tool calls with ↳ results.
+
+## Keys
+
+`↑/↓` pick · `m`/`Tab` type, `Enter` sends · `Esc` back to list · `i` interrupt ·
+`e` rename · `x` archive (or restore in the archived view) · `a` toggle archived view ·
+`o` open on claude.ai · `r` refresh · `q` quit
+
+Permission prompts (✋) are shown but not answerable here yet.
+
+## Development
+
+```
+pytest -q --cov=ccrtui        # against ccremote.testing.FakeServer, no network
+ruff check . && mypy ccrtui
+```
+
+`ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
+`ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.

@@ -1,0 +1,102 @@
+"""Drive the app with Textual's pilot against ccremote's in-memory server."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+
+from ccremote import Credentials
+from ccremote.testing import OAUTH, TRUSTED, FakeServer
+from textual.widgets import DataTable, Input, RichLog
+
+from ccrtui import RemoteSessions
+
+
+def make(server: FakeServer) -> RemoteSessions:
+    return RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2)
+
+
+async def until(pilot: object, cond: Callable[[], bool], timeout: float = 5.0) -> None:
+    for _ in range(int(timeout / 0.05)):
+        if cond():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("condition not met")
+
+
+def log_text(app: RemoteSessions) -> str:
+    return "\n".join(line.text for line in app.query_one("#log", RichLog).lines)
+
+
+async def test_list_transcript_send_interrupt_archive() -> None:
+    server = FakeServer()
+    a = server.add_session("alpha", status_bucket="completed",
+                           last_event_at="2026-11-10T10:00:00Z")
+    b = server.add_session("beta", status_bucket="blocked",
+                           external_metadata={"post_turn_summary": {"needs_action": "Q2.1?"}})
+    server.worker_send(b, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "Which branch?"}]}})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: table.row_count == 2)
+        assert [r.id for r in app.rows] == [b, a], "blocked session first"
+        await until(pilot, lambda: "Which branch?" in log_text(app))
+
+        await pilot.press("m")
+        assert isinstance(app.focused, Input)
+        await pilot.press(*"main", "enter")
+        await until(pilot, lambda: any(e["payload"].get("message", {}).get("content") == "main"
+                                       for e in server.sessions[b].inbound))
+        await until(pilot, lambda: "📱 you main" in log_text(app))
+
+        server.worker_send(b, {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "git switch main"}}]}})
+        await until(pilot, lambda: "🔧 Bash git switch main" in log_text(app))
+
+        await pilot.press("escape", "i")
+        await until(pilot, lambda: any(e["payload"].get("request") == {"subtype": "interrupt"}
+                                       for e in server.sessions[b].inbound))
+
+        await pilot.press("down")
+        await until(pilot, lambda: app.current == a)
+        assert "Which branch?" not in log_text(app)
+
+        await pilot.press("x", "y", "enter")
+        await until(pilot, lambda: server.sessions[a].status == "archived")
+        await until(pilot, lambda: [r.id for r in app.rows] == [b])
+
+
+async def test_rename_and_archived_view() -> None:
+    server = FakeServer()
+    s = server.add_session("old name")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("e")
+        inp = app.screen.query_one("#answer", Input)
+        inp.value = "new name"
+        await pilot.press("enter")
+        await until(pilot, lambda: server.sessions[s].title == "new name")
+        await until(pilot, lambda: bool(app.rows) and app.rows[0].title == "new name")
+        await pilot.press("a")
+        await until(pilot, lambda: app.show_archived and app.rows == [])
+
+
+async def test_api_error_is_a_notification_not_a_crash() -> None:
+    server = FakeServer()
+    server.add_session("s")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH), interval=0.2)  # no trusted
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: any("403" in str(n.message) for n in app._notifications))
+
+
+async def test_late_events_of_a_session_left_behind_are_dropped() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        app._append("cse_other", [{"source": "worker", "sequence_num": "99", "payload": {
+            "type": "assistant", "message": {"content": [{"type": "text", "text": "stale"}]}}}])
+        assert "stale" not in log_text(app) and app.last_seq < 99

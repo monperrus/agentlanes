@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import UTC, datetime
+
+from ccrtui._model import Entry, age, render_event, select_sessions
+
+
+def sess(sid: str, **kw: object) -> dict[str, object]:
+    return {"id": sid, "title": sid, "environment_kind": "bridge", "status": "active",
+            "connection_status": "connected", "worker_status": "idle", **kw}
+
+
+def test_select_puts_waiting_sessions_first_and_hides_others() -> None:
+    raw = [
+        sess("done", status_bucket="completed", last_event_at="2026-11-10T10:00:00Z"),
+        sess("old", status="archived"),
+        sess("cloud", environment_kind="byoc"),
+        sess("ask", worker_status="requires_action", last_event_at="2026-11-01T00:00:00Z"),
+        sess("blocked", status_bucket="blocked", last_event_at="2026-11-09T00:00:00Z",
+             external_metadata={"post_turn_summary": {"needs_action": "Q1.1 pick"},
+                                "context_usage": {"used_tokens": 250, "max_tokens": 1000}}),
+    ]
+    rows = select_sessions(raw)
+    assert [r.id for r in rows] == ["ask", "blocked", "done"]
+    assert (rows[0].state, rows[1].state, rows[2].state) == ("✋", "❓", "✅")
+    assert rows[1].summary == "Q1.1 pick" and rows[1].context_pct == 25
+    assert [r.id for r in select_sessions(raw, show_archived=True)] == ["old"]
+
+
+def test_age() -> None:
+    now = datetime(2026, 11, 10, 12, tzinfo=UTC)
+    assert age("2026-11-10T11:57:00Z", now) == "3m"
+    assert age("2026-11-08T11:00:00.123Z", now) == "2d"
+    assert age("2026-11-10T12:00:00Z", now) == "now"
+    assert age("", now) == ""
+
+
+def ev(source: str, payload: Mapping[str, object]) -> dict[str, object]:
+    return {"source": source, "event_type": payload["type"], "payload": payload,
+            "sequence_num": "1"}
+
+
+def test_render_user_sides() -> None:
+    phone = ev("client", {"type": "user", "client_platform": "android",
+                          "message": {"role": "user", "content": "go"}})
+    assert render_event(phone) == [Entry("you", "go", who="android")]
+    peer = ev("client", {"type": "user", "message": {"content": (
+        '<cross-session-message from="bridge:x" from-name="mev-go" from-mode="bypass">\n'
+        "hello there\n</cross-session-message>")}})
+    assert render_event(peer) == [Entry("peer", "hello there", who="mev-go")]
+    typed = ev("worker", {"type": "user", "message": {"content": [
+        {"type": "text", "text": "fix it"}]}})
+    assert render_event(typed) == [Entry("prompt", "fix it")]
+
+
+def test_render_tool_round_trip() -> None:
+    call = ev("worker", {"type": "assistant", "message": {"content": [
+        {"type": "thinking", "thinking": "hidden"},
+        {"type": "text", "text": "Running."},
+        {"type": "tool_use", "name": "Bash", "input": {"command": "make\nmake test"}}]}})
+    assert render_event(call) == [Entry("assistant", "Running."),
+                                  Entry("tool", "make  … (+1 lines)", who="Bash")]
+    res = ev("worker", {"type": "user", "message": {"content": [
+        {"type": "tool_result", "is_error": True, "content": "boom"}]}})
+    assert render_event(res) == [Entry("error", "boom")]
+
+
+def test_render_skips_protocol_noise() -> None:
+    for p in ({"type": "system", "subtype": "init"}, {"type": "rate_limit_event"},
+              {"type": "control_request", "request": {"subtype": "initialize"}},
+              {"type": "control_response", "response": {}},
+              {"type": "system", "subtype": "task_started", "ambient": True}):
+        assert render_event(ev("client", p)) == [] and render_event(ev("worker", p)) == []
+
+
+def test_render_permission_and_interrupt() -> None:
+    perm = ev("worker", {"type": "control_request", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"}}})
+    assert render_event(perm) == [Entry("permission", "rm -rf build", who="Bash")]
+    stop = ev("client", {"type": "control_request", "request": {"subtype": "interrupt"}})
+    assert render_event(stop)[0].kind == "you"
