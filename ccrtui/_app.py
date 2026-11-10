@@ -15,7 +15,7 @@ from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen
@@ -150,7 +150,8 @@ class Prompt(ModalScreen[str | None]):
 class RemoteSessions(App[None]):
     TITLE = "Claude Remote Control"
     CSS = """
-    #sessions { height: 40%; }
+    #sessions { width: 45%; height: 1fr; }
+    #right { width: 1fr; height: 1fr; }
     #info { height: auto; padding: 0 1; background: $boost; }
     #pending { height: auto; padding: 0 1; background: $warning 30%; display: none; }
     #log { height: 1fr; padding: 0 1; }
@@ -187,14 +188,16 @@ class RemoteSessions(App[None]):
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
 
     def compose(self) -> ComposeResult:
-        yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
-        yield Static(id="info")
-        yield Static(id="pending")
-        yield RichLog(id="log", wrap=True, markup=False, auto_scroll=True)
-        yield MessageBox(placeholder="message to the highlighted session "
-                                     "(Enter sends, Ctrl+J new line)",
-                         soft_wrap=True, show_line_numbers=False, highlight_cursor_line=False,
-                         id="msg")
+        with Horizontal():
+            yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
+            with Vertical(id="right"):
+                yield Static(id="info")
+                yield Static(id="pending")
+                yield RichLog(id="log", wrap=True, markup=False, auto_scroll=True)
+                yield MessageBox(placeholder="message to the highlighted session "
+                                             "(Enter sends, Ctrl+J new line)",
+                                 soft_wrap=True, show_line_numbers=False,
+                                 highlight_cursor_line=False, id="msg")
         yield Footer()
 
     def on_mount(self) -> None:

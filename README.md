@@ -15,11 +15,11 @@ trusted-device token: transcripts, sending and archiving require it).
 
 ## Screen
 
-- Top: Remote Control sessions, the ones waiting for you first (✋ permission, ❓ blocked,
+- Left: Remote Control sessions, the ones waiting for you first (✋ permission, ❓ blocked,
   👀 review ready, ⚙️ running, ✅ done), then most recent. 🟢 = a Claude Code process is
   attached, ⚪ = none (messages queue until one attaches). `ctx` = context window used.
-- Middle: the highlighted session's state and its `post_turn_summary`.
-- Bottom: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
+- Right, top: the highlighted session's state and its `post_turn_summary`.
+- Right, below: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
   other sessions, ⌨️ prompts typed in the terminal, Claude's text as Markdown,
   🔧 tool calls with ↳ results.
 

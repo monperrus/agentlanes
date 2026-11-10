@@ -262,3 +262,15 @@ async def test_polling_while_a_dialog_is_open_does_not_crash() -> None:
         await asyncio.sleep(1.0)  # five polls behind the dialog
         await pilot.press("escape")
         await until(pilot, lambda: "while dialog open" in log_text(app))
+
+
+async def test_session_list_and_transcript_side_by_side() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    app = make(server)
+    async with app.run_test(size=(120, 40)):
+        table, log = app.query_one("#sessions").region, app.query_one("#log").region
+        msg = app.query_one("#msg").region
+        assert table.right <= log.x  # list on the left, transcript on the right
+        assert table.height > 30 and log.height > 20  # both span most of the height
+        assert msg.x >= log.x and msg.y >= log.bottom  # message box under the transcript
