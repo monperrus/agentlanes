@@ -62,10 +62,46 @@ def test_render_tool_round_trip() -> None:
         {"type": "text", "text": "Running."},
         {"type": "tool_use", "name": "Bash", "input": {"command": "make\nmake test"}}]}})
     assert render_event(call) == [Entry("assistant", "Running."),
-                                  Entry("tool", "make  … (+1 lines)", who="Bash")]
+                                  Entry("tool", "make\nmake test", who="Bash")]
     res = ev("worker", {"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": "boom"}]}})
     assert render_event(res) == [Entry("error", "boom")]
+
+
+def bash_call(tid: str, command: str) -> dict[str, object]:
+    return ev("worker", {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": command}}]}})
+
+
+def result(tid: str, text: str) -> dict[str, object]:
+    return ev("worker", {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": text}]}})
+
+
+def test_bash_shows_full_command_and_three_output_lines() -> None:
+    tools: dict[str, str] = {}
+    long = "grep -rn " + "x" * 300 + " . && \\\n  wc -l"
+    assert render_event(bash_call("t1", long), tools) == [Entry("tool", long, who="Bash")]
+    out = "1\n2\n3\n4\n5"
+    assert render_event(result("t1", out), tools) == [Entry("result", "1\n2\n3  … (+2 lines)")]
+    assert render_event(result("t1", "a\nb"), tools) == [Entry("result", "a\nb")]
+
+
+def test_bash_heredoc_clipped_after_its_opening_line() -> None:
+    tools: dict[str, str] = {}
+    cmd = "cd repo && python - <<'EOF'\nimport os\nprint(os.getcwd())\nEOF\necho done"
+    assert render_event(bash_call("t1", cmd), tools) == [
+        Entry("tool", "cd repo && python - <<'EOF'  … (+4 lines)", who="Bash")]
+    assert render_event(bash_call("t2", "cat x <<< 'here'"), tools)[0].text == "cat x <<< 'here'"
+
+
+def test_other_tools_keep_one_line() -> None:
+    tools: dict[str, str] = {}
+    read = ev("worker", {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": "/a"}}]}})
+    render_event(read, tools)
+    assert render_event(result("r1", "1\n2\n3"), tools) == [Entry("result", "1  … (+2 lines)")]
+    assert render_event(result("unknown", "1\n2"), tools) == [Entry("result", "1  … (+1 lines)")]
 
 
 def test_render_skips_protocol_noise() -> None:

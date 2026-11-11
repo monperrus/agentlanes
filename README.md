@@ -22,7 +22,8 @@ trusted-device token: transcripts, sending and archiving require it).
 - Right, top: the highlighted session's state, context window used and its `post_turn_summary`.
 - Right, below: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
   other sessions, ⌨️ prompts typed in the terminal, Claude's text as Markdown,
-  🔧 tool calls with ↳ results.
+  🔧 tool calls with ↳ results. Bash calls show the full command (a heredoc only up to its
+  opening line) and 3 lines of output; other tools show one line of each.
 
 ## Keys
 

@@ -186,6 +186,7 @@ class RemoteSessions(App[None]):
         self.current: str | None = None  # session whose transcript is shown
         self.last_seq = 0
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
+        self.tools: dict[str, str] = {}  # tool_use id → tool name, in `current`'s transcript
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -279,6 +280,7 @@ class RemoteSessions(App[None]):
         sid = ev.row_key.value
         if sid and sid != self.current:
             self.current, self.last_seq = sid, 0
+            self.tools.clear()
             self.pending.clear()
             self._show_pending()
             self.query_one("#log", RichLog).clear()
@@ -303,7 +305,7 @@ class RemoteSessions(App[None]):
                 continue
             self.last_seq = seq(ev)
             track_permission(self.pending, ev)
-            for entry in render_event(ev):
+            for entry in render_event(ev, self.tools):
                 if entry.kind not in ATTACHED and log.lines:
                     log.write(Text(""))
                 log.write(render_entry(entry))

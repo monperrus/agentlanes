@@ -143,7 +143,27 @@ def _clip(s: str, lines: int = 1, width: int = 200) -> str:
     return clipped + (f"  … (+{more} lines)" if more > 0 else "")
 
 
-def _user(payload: Json, source: str) -> list[Entry]:
+_HEREDOC = re.compile(r"<<-?\s*['\"]?\w+")  # `<<EOF`, `<<-'EOF'`; not the `<<<` here-string
+BASH_RESULT_LINES = 3
+
+
+def bash_command(cmd: str) -> str:
+    """A Bash call in full, except a heredoc body: clipped after the line that opens it."""
+    lines = cmd.strip().splitlines()
+    for i, line in enumerate(lines):
+        if _HEREDOC.search(line.replace("<<<", "")):
+            return _clip(cmd, lines=i + 1, width=len(max(lines, key=len)))
+    return cmd.strip()
+
+
+def _call(name: str, inp: Json) -> str:
+    cmd = inp.get("command")
+    if name == "Bash" and isinstance(cmd, str) and cmd:
+        return bash_command(cmd)
+    return _clip(tool_summary(inp))
+
+
+def _user(payload: Json, source: str, tools: dict[str, str]) -> list[Entry]:
     content = payload.get("message", {}).get("content")
     if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result"
                                          for b in content):
@@ -151,7 +171,8 @@ def _user(payload: Json, source: str) -> list[Entry]:
         for b in content:
             if isinstance(b, dict) and b.get("type") == "tool_result":
                 text = _text_of(b.get("content"))
-                out.append(Entry("error" if b.get("is_error") else "result", _clip(text)))
+                n = BASH_RESULT_LINES if tools.get(b.get("tool_use_id", "")) == "Bash" else 1
+                out.append(Entry("error" if b.get("is_error") else "result", _clip(text, n)))
         return out
     text = _text_of(content)
     if not text.strip():
@@ -164,21 +185,26 @@ def _user(payload: Json, source: str) -> list[Entry]:
     return [Entry("prompt", text)]
 
 
-def render_event(ev: Json) -> list[Entry]:
-    """Transcript entries for one GET …/events item; [] for protocol noise."""
+def render_event(ev: Json, tools: dict[str, str] | None = None) -> list[Entry]:
+    """Transcript entries for one GET …/events item; [] for protocol noise. *tools*
+    (tool_use id → tool name) is filled by calls and read by results, which carry only
+    the id: pass the same dict for a whole transcript, in event order."""
+    tools = {} if tools is None else tools
     p = ev.get("payload") or {}
     t = p.get("type")
     source = ev.get("source", "")
     if t == "user":
-        return _user(p, source)
+        return _user(p, source, tools)
     if t == "assistant":
         out = []
         for b in p.get("message", {}).get("content") or []:
             if b.get("type") == "text" and b.get("text", "").strip():
                 out.append(Entry("assistant", b["text"]))
             elif b.get("type") == "tool_use":
-                out.append(Entry("tool", _clip(tool_summary(b.get("input") or {})),
-                                 who=b.get("name", "")))
+                name = b.get("name", "")
+                if b.get("id"):
+                    tools[b["id"]] = name
+                out.append(Entry("tool", _call(name, b.get("input") or {}), who=name))
         return out
     if t == "result":
         return [Entry("turn", p.get("subtype", ""))]
@@ -187,8 +213,8 @@ def render_event(ev: Json) -> list[Entry]:
     if t == "control_request" and source == "worker":
         req = p.get("request") or {}
         if req.get("subtype") == "can_use_tool":
-            return [Entry("permission", _clip(tool_summary(req.get("input") or {})),
-                          who=req.get("tool_name", ""))]
+            name = req.get("tool_name", "")
+            return [Entry("permission", _call(name, req.get("input") or {}), who=name)]
     if (t == "control_request" and source == "client"
             and (p.get("request") or {}).get("subtype") == "interrupt"):
         return [Entry("you", "⏹ interrupt", who="")]
