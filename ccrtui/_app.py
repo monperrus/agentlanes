@@ -267,21 +267,24 @@ class RemoteSessions(App[None]):
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
         t = self.query_one("#sessions", DataTable)
-        keep = self.current
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
-        if same_order:  # the usual poll: rewrite cells in place, no clear, no cursor jump
+        if same_order:  # the usual poll: rewrite cells in place, the cursor stays put
             for r in rows:
                 for col, value in zip(t.columns, self._cells(r), strict=True):
                     t.update_cell(r.id, col, value)
         else:
+            # Follow the session under the cursor, not self.current: a key press may have
+            # moved the cursor while its RowHighlighted is still queued.
+            keep = (t.coordinate_to_cell_key(t.cursor_coordinate).row_key.value
+                    if t.row_count else self.current)
             t.clear()
             for r in rows:
                 t.add_row(*self._cells(r), key=r.id)
+            ids = [r.id for r in rows]
+            if keep in ids:
+                t.move_cursor(row=ids.index(keep))
         self.sub_title = f"{len(rows)} {'archived' if self.show_archived else 'live'} sessions"
-        ids = [r.id for r in rows]
-        if keep in ids:
-            t.move_cursor(row=ids.index(keep))
         self._show_info()
 
     @staticmethod

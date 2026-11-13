@@ -331,3 +331,17 @@ async def test_partial_selection_inside_a_line() -> None:
         await pilot.mouse_up(log, offset=(x + 3, row))
         await pilot.pause()
         assert app.screen.get_selected_text() == "beta"
+
+
+async def test_poll_landing_right_after_a_cursor_move_keeps_it() -> None:
+    server = FakeServer()
+    a = server.add_session("a", status_bucket="blocked")
+    b = server.add_session("b", status_bucket="completed")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == a and len(app.rows) == 2)
+        table = app.query_one("#sessions", DataTable)
+        table.action_cursor_down()  # RowHighlighted(b) is queued, not handled yet
+        app._show_rows(list(app.rows))  # a poll lands in between
+        await until(pilot, lambda: app.current == b)
+        assert table.cursor_row == 1
