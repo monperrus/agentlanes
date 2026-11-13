@@ -19,6 +19,8 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.selection import Selection
+from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
 from ._model import (
@@ -53,6 +55,33 @@ def render_entry(e: Entry) -> RenderableType:
     prefix, style = styles.get(e.kind, ("", ""))
     body = "" if e.kind == "turn" else e.text
     return Text(prefix, style=style) + Text(body, style="" if e.kind in ("you", "peer") else style)
+
+
+class Transcript(RichLog):
+    """RichLog whose text can be selected with the mouse and copied with Ctrl+C.
+    Textual's RichLog renders strips without content offsets and has no
+    `get_selection`, so a drag over it selects nothing."""
+
+    def _render_line(self, y: int, scroll_x: int, width: int) -> Strip:
+        line = super()._render_line(y, scroll_x, width)
+        if y < len(self.lines) and (sel := self.text_selection) is not None \
+                and (span := sel.get_span(y)) is not None:
+            start, end = span
+            end = self.lines[y].cell_length if end == -1 else end
+            a, b = max(start - scroll_x, 0), max(end - scroll_x, 0)
+            if b > a:
+                style = self.screen.get_component_rich_style("screen--selection")
+                left, mid, right = line.divide([a, b, line.cell_length])[:3]
+                line = Strip.join([left, mid.apply_style(style), right])
+        return line.apply_offsets(scroll_x, y)
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        text = "\n".join(strip.text.rstrip() for strip in self.lines)
+        return selection.extract(text), "\n"
+
+    def selection_updated(self, selection: Selection | None) -> None:
+        self._line_cache.clear()
+        self.refresh()
 
 
 class MessageBox(TextArea):
@@ -194,7 +223,7 @@ class RemoteSessions(App[None]):
             with Vertical(id="right"):
                 yield Static(id="info")
                 yield Static(id="pending")
-                yield RichLog(id="log", wrap=True, markup=False, auto_scroll=True)
+                yield Transcript(id="log", wrap=True, markup=False, auto_scroll=True)
                 yield MessageBox(placeholder="message to the highlighted session "
                                              "(Enter sends, Ctrl+J new line)",
                                  soft_wrap=True, show_line_numbers=False,

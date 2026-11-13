@@ -32,6 +32,9 @@ trusted-device token: transcripts, sending and archiving require it).
 `e` rename · `x` archive (or restore in the archived view) · `a` toggle archived view ·
 `o` open on claude.ai · `r` refresh · `q` quit
 
+Copy: drag the mouse over the transcript, `Ctrl+C` copies the selection (OSC 52: under tmux
+needs `set -s set-clipboard on`).
+
 ## Permission prompts and questions
 
 When the open session waits on a tool permission, a yellow bar shows it:

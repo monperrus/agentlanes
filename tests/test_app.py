@@ -293,3 +293,41 @@ async def test_session_columns_age_and_idle_no_status() -> None:
         assert table.region.width <= 64, "no status column: narrow list"
         info = str(app.query_one("#info", Static).render())
         assert "ctx 25%" in info and "Q9.9?" in info
+
+
+async def test_select_transcript_with_mouse_and_copy() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    server.worker_send(s, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "copy me please"}]}})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: "copy me please" in log_text(app))
+        log = app.query_one("#log", RichLog)
+        row = next(i for i, line in enumerate(log.lines) if "copy me" in line.text)
+        await pilot.mouse_down(log, offset=(1, row))
+        await pilot.hover(log, offset=(30, row))
+        await pilot.mouse_up(log, offset=(30, row))
+        await pilot.pause()
+        assert "copy me please" in (app.screen.get_selected_text() or "")
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert "copy me please" in app.clipboard  # sent as OSC 52
+
+
+async def test_partial_selection_inside_a_line() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    server.worker_send(s, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "alpha beta gamma"}]}})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: "alpha beta gamma" in log_text(app))
+        log = app.query_one("#log", RichLog)
+        row = next(i for i, line in enumerate(log.lines) if "alpha" in line.text)
+        x = log.lines[row].text.index("beta") + 1  # +1: the transcript's left padding
+        await pilot.mouse_down(log, offset=(x, row))
+        await pilot.hover(log, offset=(x + 3, row))
+        await pilot.mouse_up(log, offset=(x + 3, row))
+        await pilot.pause()
+        assert app.screen.get_selected_text() == "beta"
