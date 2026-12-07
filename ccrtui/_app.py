@@ -210,7 +210,7 @@ class Prompt(ModalScreen[str | None]):
 class RemoteSessions(App[None]):
     TITLE = "Claude Remote Control"
     CSS = """
-    #sessions { width: 64; max-width: 50%; height: 1fr; }
+    #sessions { width: auto; max-width: 50%; height: 1fr; }
     #right { width: 1fr; height: 1fr; }
     #info { height: auto; padding: 0 1; background: $boost; }
     #pending { height: auto; padding: 0 1; background: $warning 30%; display: none; }
@@ -355,7 +355,7 @@ class RemoteSessions(App[None]):
         if same_order:  # the usual poll: rewrite cells in place, the cursor stays put
             for r in rows:
                 for col, value in zip(t.columns, self._cells(r), strict=True):
-                    t.update_cell(r.id, col, value)
+                    t.update_cell(r.id, col, value, update_width=True)
         else:
             # Follow the session under the cursor, not self.current: a key press may have
             # moved the cursor while its RowHighlighted is still queued.

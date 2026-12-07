@@ -570,3 +570,23 @@ async def test_a_refused_start_says_why_on_the_stopped_panel(tmp_path: Path) -> 
         await asyncio.sleep(0.5)  # polls redraw the panel: the reason stays
         assert "logged in as account 456d" in str(text.render())
 
+
+async def test_session_list_is_as_wide_as_its_columns_and_grows_with_a_title() -> None:
+    server = FakeServer()
+    s = server.add_session("short")
+    app = make(server)
+    async with app.run_test(size=(160, 30)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: table.row_count == 1)
+        await pilot.pause()
+
+        def gap() -> int:
+            return table.size.width - sum(c.get_render_width(table) for c in table.columns.values())
+
+        assert 0 <= gap() <= 2, "no blank between the idle column and the session pane"
+        server.sessions[s].title = "a title that grew on a later poll"
+        await until(pilot, lambda: "grew" in str(table.get_row_at(0)[2]))
+        await pilot.pause()
+        title = list(table.columns.values())[2]
+        assert title.content_width >= len("a title that grew on a later poll"), "not clipped"
+        assert 0 <= gap() <= 2 and table.max_scroll_x == 0
