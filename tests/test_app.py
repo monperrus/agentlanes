@@ -323,7 +323,11 @@ async def test_select_transcript_with_mouse_and_copy() -> None:
         {"type": "text", "text": "copy me please"}]}})
     app = make(server)
     copied: list[str] = []
-    app.desktop_clipboard = lambda t: copied.append(t) is None
+
+    def desktop(text: str) -> bool:
+        copied.append(text)
+        return True
+    app.desktop_clipboard = desktop
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: "copy me please" in log_text(app))
         log = app.query_one("#log", RichLog)
