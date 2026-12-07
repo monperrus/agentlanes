@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 from ccremote import _api, from_file
 
-from . import _restart
+from . import _accounts, _restart
 from ._app import RemoteSessions
 
 
@@ -26,8 +26,10 @@ def parser() -> argparse.ArgumentParser:
                    help="events per page read when a session is opened; older pages "
                         "follow while fewer than 10 transcript entries show")
     p.add_argument("--credentials", type=Path,
-                   help="Claude Code credentials file (default ~/.claude/.credentials.json, "
-                        "or $CCREMOTE_CREDENTIALS)")
+                   help="only the account of this Claude Code credentials file; default: "
+                        "every account Claude Code is logged in as, in ~/.claude* here and "
+                        "on the fleet hosts (~/.claude/.credentials.json, or "
+                        "$CCREMOTE_CREDENTIALS, until they are found)")
     p.add_argument("--platform", default="web_claude_ai", choices=_api.HUMAN_PLATFORMS,
                    help="client platform announced when sending; Claude Code treats the "
                         "text as typed by you in that app (default web_claude_ai)")
@@ -49,8 +51,10 @@ def main(argv: list[str] | None = None) -> int:
     with httpx.Client(timeout=20) as http:
         fleet = _restart.Fleet()
         panes = fleet.census if a.send_via == "tmux" else None
+        accounts = None if a.credentials else (
+            lambda: _accounts.discover(fleet.hosts, fleet.run, fleet.here))
         RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes,
-                       restarter=fleet).run()
+                       restarter=fleet, accounts=accounts).run()
     return 0
 
 

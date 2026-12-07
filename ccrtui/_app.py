@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, ClassVar
 
 import httpx
-from ccremote import ApiError, CredentialsSource, _api, web_url
+from ccremote import ApiError, Credentials, CredentialsSource, _api, web_url
 from rich.console import RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
@@ -28,6 +28,7 @@ from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
 from . import _restart, _tmux
+from ._accounts import Account
 from ._model import (
     Entry,
     Json,
@@ -242,8 +243,16 @@ class RemoteSessions(App[None]):
                  history: int = 100, platform: str = "web_claude_ai",
                  panes: Callable[[], dict[str, _tmux.Pane]] | None = None,
                  typer: Callable[[_tmux.Pane, str], None] = _tmux.type_into,
-                 restarter: _restart.Fleet | None = None) -> None:
+                 restarter: _restart.Fleet | None = None,
+                 accounts: Callable[[], list[Account]] | None = None) -> None:
         super().__init__()
+        # Every account's sessions are listed; each session is driven with its account's
+        # credentials. *creds* serves until *accounts* (discovery, rerun after each census)
+        # finds any; without it, *creds* is the only account.
+        self.find_accounts = accounts
+        self.accounts: list[Account] = [Account("", "", "", "", creds)]
+        self.account_of: dict[str, Account] = {}  # session id → its account
+        self.account_errors: dict[str, str] = {}  # account uuid → error last shown
         # Starts a stopped session again (`s`, or the button that replaces its transcript)
         self.restarter = restarter
         self.starting: set[str] = set()  # sessions whose start is under way
@@ -255,7 +264,7 @@ class RemoteSessions(App[None]):
         self.desktop_clipboard: Callable[[str], bool] = desktop_clipboard
         self.panes: dict[str, _tmux.Pane] = {}
         self.platform = platform  # anthropic-client-platform: Claude Code takes us for a person
-        self.http, self.creds = http, creds
+        self.http = http
         self.interval, self.history = interval, history
         self.show_archived = False
         self.rows: list[SessionRow] = []
@@ -283,8 +292,10 @@ class RemoteSessions(App[None]):
 
     def on_mount(self) -> None:
         t = self.query_one("#sessions", DataTable)
-        t.add_columns("", "", "title", "age", "idle")
+        t.add_columns("", "", "", "title", "age", "idle")
         self.action_refresh()
+        if self.find_accounts is not None:
+            self.refresh_accounts()
         self.set_interval(self.interval, self.poll)
         if self.find_panes is not None:
             self.refresh_panes()
@@ -318,13 +329,50 @@ class RemoteSessions(App[None]):
         msg = f"{err.status} {err.reason or ''}" if isinstance(err, ApiError) else str(err)
         self.notify(f"❌ {msg}"[:300], severity="error")
 
-    @work(thread=True, exclusive=True, group="list")
-    def action_refresh(self) -> None:
+    def _creds(self, sid: str) -> Credentials:
+        """Credentials of the account *sid* belongs to."""
+        return (self.account_of.get(sid) or self.accounts[0]).creds()
+
+    @work(thread=True, exclusive=True, group="accounts")
+    def refresh_accounts(self) -> None:
+        assert self.find_accounts is not None
         try:
-            raw = _api.list_sessions(self.http, self.creds())
-        except (ApiError, httpx.HTTPError) as err:
+            found = self.find_accounts()
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
             self._later(self._fail, err)
             return
+        if found and found != self.accounts:
+            self.accounts = found
+            self._later(self.action_refresh)
+
+    @work(thread=True, exclusive=True, group="list")
+    def action_refresh(self) -> None:
+        """List every account's sessions. An account that fails is said once (until its
+        error changes); the others still list."""
+        raw: list[Json] = []
+        owners: dict[str, Account] = {}
+        several = len(self.accounts) > 1
+        listed = 0
+        for acct in list(self.accounts):
+            try:
+                mine = _api.list_sessions(self.http, acct.creds())
+            except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
+                    subprocess.SubprocessError) as err:
+                msg = (f"{err.status} {err.reason or ''}" if isinstance(err, ApiError)
+                       else str(err) or type(err).__name__)
+                if self.account_errors.get(acct.uuid) != msg:
+                    self.account_errors[acct.uuid] = msg
+                    who = f"{acct.label} ({acct.where}): " if acct.uuid else ""
+                    self._later(self._fail, RuntimeError(f"{who}{msg}"))
+                continue
+            self.account_errors.pop(acct.uuid, None)
+            listed += 1
+            for d in mine:
+                owners[d["id"]] = acct
+                raw.append({**d, "x_account": acct.label if several else ""})
+        if not listed:
+            return
+        self.account_of = owners
         self._later(self._show_rows, select_sessions(raw, self.show_archived, self._asking(raw)))
 
     def _asking(self, raw: list[Json]) -> set[str]:
@@ -338,7 +386,7 @@ class RemoteSessions(App[None]):
             if self.asks.get(sid, ("", False))[0] != at or not at:
                 pts = (d.get("external_metadata") or {}).get("post_turn_summary") or {}
                 try:
-                    evs = _api.list_events(self.http, self.creds(), sid, limit=ASK_EVENTS,
+                    evs = _api.list_events(self.http, self._creds(sid), sid, limit=ASK_EVENTS,
                                            order="desc")
                 except (ApiError, httpx.HTTPError):
                     continue  # retried next poll
@@ -372,7 +420,8 @@ class RemoteSessions(App[None]):
 
     @staticmethod
     def _cells(r: SessionRow) -> tuple[str, ...]:
-        return (r.dot, r.state, r.title[:40], age(r.created_at), age(r.last_event_at))
+        return (r.dot, r.state, r.account, r.title[:40], age(r.created_at),
+                age(r.last_event_at))
 
     def _row(self, sid: str | None) -> SessionRow | None:
         return next((r for r in self.rows if r.id == sid), None)
@@ -386,8 +435,10 @@ class RemoteSessions(App[None]):
             return
         status = r.worker_status or "?"
         ctx = "" if r.context_pct is None else f"ctx {r.context_pct}%  "
+        acct = self.account_of.get(r.id)
+        whose = f"{acct.label} on {acct.where}  " if acct and len(self.accounts) > 1 else ""
         info.update(Text.assemble((f"{r.dot} {r.title}", "bold"), f"  {r.id}  {status}  {ctx}",
-                                  (r.summary, "italic")))
+                                  (whose, "dim"), (r.summary, "italic")))
 
     def _show_mode(self, r: SessionRow | None) -> None:
         """A stopped session shows no transcript and no message box, but a button to start
@@ -446,7 +497,7 @@ class RemoteSessions(App[None]):
         cursor: str | None = None
         try:
             for _ in range(FILL_PAGES if fill else 1):
-                page, cursor = _api.events_page(self.http, self.creds(), sid, limit, "desc",
+                page, cursor = _api.events_page(self.http, self._creds(sid), sid, limit, "desc",
                                                 cursor)
                 evs += page
                 tools: dict[str, str] = {}
@@ -507,7 +558,10 @@ class RemoteSessions(App[None]):
 
     @work(thread=True, exclusive=True, group="panes")
     def refresh_panes(self) -> None:
+        """The census; then accounts again, since it may know new hosts."""
         self._load_panes()
+        if self.find_accounts is not None:
+            self._later(self.refresh_accounts)
 
     def _load_panes(self) -> None:
         assert self.find_panes is not None
@@ -522,7 +576,7 @@ class RemoteSessions(App[None]):
             self._type(sid, text)
             return
         try:
-            _api.send_user_message(self.http, self.creds(), sid, text,
+            _api.send_user_message(self.http, self._creds(sid), sid, text,
                                    client_platform=self.platform)
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
@@ -559,7 +613,7 @@ class RemoteSessions(App[None]):
         if not sid:
             return
         try:
-            _api.send_control_request(self.http, self.creds(), sid, {"subtype": "interrupt"},
+            _api.send_control_request(self.http, self._creds(sid), sid, {"subtype": "interrupt"},
                                       client_platform=self.platform)
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
@@ -600,7 +654,7 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="send")
     def _send_answer(self, sid: str, perm: Permission, response: dict[str, Any]) -> None:
         try:
-            _api.send_control_response(self.http, self.creds(), sid, perm.request_id, response,
+            _api.send_control_response(self.http, self._creds(sid), sid, perm.request_id, response,
                                        client_platform=self.platform)
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
@@ -631,9 +685,9 @@ class RemoteSessions(App[None]):
     def _archive(self, sid: str, restore: bool) -> None:
         try:
             if restore:
-                _api.unarchive_session(self.http, self.creds(), sid)
+                _api.unarchive_session(self.http, self._creds(sid), sid)
             else:
-                _api.archive_session(self.http, self.creds(), sid)
+                _api.archive_session(self.http, self._creds(sid), sid)
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
             return
@@ -654,7 +708,7 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="send")
     def _rename(self, sid: str, title: str) -> None:
         try:
-            _api.update_session(self.http, self.creds(), sid, {"title": title})
+            _api.update_session(self.http, self._creds(sid), sid, {"title": title})
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
             return

@@ -8,12 +8,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import Button, DataTable, Input, RichLog, Static
 
 from ccrtui import RemoteSessions
+from ccrtui._accounts import Account
 from ccrtui._app import MessageBox
 from ccrtui._restart import Fleet, Origin
 
@@ -303,10 +305,12 @@ async def test_session_columns_age_and_idle_no_status() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 1 and app.current is not None)
-        assert [str(c.label) for c in table.columns.values()] == ["", "", "title", "age", "idle"]
+        assert [str(c.label) for c in table.columns.values()] == ["", "", "", "title", "age",
+                                                                  "idle"]
         cells = [str(c) for c in table.get_row_at(0)]
-        assert cells[2] == "alpha" and cells[3].endswith("d") and cells[4].endswith("d")
-        assert int(cells[3][:-1]) == int(cells[4][:-1]) + 1  # created a day before last event
+        assert cells[2] == "", "one account: no account label"
+        assert cells[3] == "alpha" and cells[4].endswith("d") and cells[5].endswith("d")
+        assert int(cells[4][:-1]) == int(cells[5][:-1]) + 1  # created a day before last event
         assert table.region.width <= 64, "no status column: narrow list"
         info = str(app.query_one("#info", Static).render())
         assert "ctx 25%" in info and "Q9.9?" in info
@@ -585,8 +589,54 @@ async def test_session_list_is_as_wide_as_its_columns_and_grows_with_a_title() -
 
         assert 0 <= gap() <= 2, "no blank between the idle column and the session pane"
         server.sessions[s].title = "a title that grew on a later poll"
-        await until(pilot, lambda: "grew" in str(table.get_row_at(0)[2]))
+        await until(pilot, lambda: "grew" in str(table.get_row_at(0)[3]))
         await pilot.pause()
-        title = list(table.columns.values())[2]
+        title = list(table.columns.values())[3]
         assert title.content_width >= len("a title that grew on a later poll"), "not clipped"
         assert 0 <= gap() <= 2 and table.max_scroll_x == 0
+
+
+def two_accounts(a: FakeServer, b: FakeServer) -> tuple[httpx.Client, list[Account]]:
+    """One client in front of two servers, one per account: the bearer token `A:…` or
+    `B:…` picks the server, which then sees its usual token."""
+    def handle(req: httpx.Request) -> httpx.Response:
+        who, _, token = req.headers["authorization"].removeprefix("Bearer ").partition(":")
+        if who not in ("A", "B"):
+            return httpx.Response(401, json={"error": {"type": "authentication_error"}})
+        req.headers["authorization"] = f"Bearer {token}"
+        return (a if who == "A" else b).handle(req)
+
+    accounts = [Account("uuid-a", "alice", "ash", "/h/.claude",
+                        lambda: Credentials(f"A:{OAUTH}", TRUSTED)),
+                Account("uuid-b", "hazelbra", "willow", "/h/.claude",
+                        lambda: Credentials(f"B:{OAUTH}", TRUSTED))]
+    return httpx.Client(transport=httpx.MockTransport(handle), timeout=5), accounts
+
+
+async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> None:
+    a, b = FakeServer(), FakeServer()
+    alpha = a.add_session("alpha", last_event_at="2026-12-07T10:00:00Z")
+    beta = b.add_session("beta", last_event_at="2026-12-07T11:00:00Z")
+    b.worker_send(beta, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "from willow"}]}})
+    http, accounts = two_accounts(a, b)
+    broken = Account("uuid-c", "broken", "oak", "/h/.claude",
+                     lambda: Credentials("C:x", TRUSTED))
+    app = RemoteSessions(http, lambda: Credentials("nobody", None), interval=0.2,
+                         accounts=lambda: [*accounts, broken])
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: table.row_count == 2)
+        rows = {str(table.get_row_at(i)[3]): str(table.get_row_at(i)[2]) for i in range(2)}
+        assert rows == {"alpha": "alice", "beta": "hazelbra"}
+        await until(pilot, lambda: app.current == beta and "from willow" in log_text(app))
+        assert "hazelbra on willow:/h/.claude" in str(app.query_one("#info", Static).render())
+
+        await pilot.press("m", *"hi", "enter")
+        await until(pilot, lambda: any(e["event_type"] == "user" for e in b.sessions[beta].inbound))
+        await pilot.press("escape", "down", "i")
+        await until(pilot, lambda: any(e["payload"].get("request") == {"subtype": "interrupt"}
+                                       for e in a.sessions[alpha].inbound))
+        await asyncio.sleep(0.6)  # polls go on: the broken account is said once
+        said = [n for n in app._notifications if "broken (oak:/h/.claude)" in str(n.message)]
+        assert len(said) == 1 and "401" in str(said[0].message)

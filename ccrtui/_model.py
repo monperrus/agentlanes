@@ -66,6 +66,7 @@ class SessionRow:
     last_event_at: str
     context_pct: int | None
     created_at: str = ""
+    account: str = ""  # label of the account it belongs to; "" when there is only one
 
     @property
     def state(self) -> str:
@@ -111,6 +112,7 @@ def session_row(d: Json) -> SessionRow:
         last_event_at=d.get("last_event_at") or d.get("updated_at") or "",
         context_pct=pct,
         created_at=d.get("created_at") or "",
+        account=d.get("x_account") or "",
     )
 
 
