@@ -24,9 +24,9 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.selection import Selection
 from textual.strip import Strip
-from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
+from textual.widgets import Button, DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _tmux
+from . import _restart, _tmux
 from ._model import (
     Entry,
     Json,
@@ -215,6 +215,8 @@ class RemoteSessions(App[None]):
     #pending { height: auto; padding: 0 1; background: $warning 30%; display: none; }
     #log { height: 1fr; padding: 0 1; }
     #msg { dock: bottom; height: auto; max-height: 50%; }
+    #stopped { height: 1fr; padding: 1 2; display: none; }
+    #stopped-text { height: auto; margin-bottom: 1; }
     Prompt { align: center middle; }
     #dialog { width: 70; height: auto; padding: 1 2; border: thick $accent; background: $surface; }
     """
@@ -229,6 +231,7 @@ class RemoteSessions(App[None]):
         Binding("y", "allow", "Allow/answer"),
         Binding("n", "deny", "Deny"),
         Binding("m", "focus_input", "Message"),
+        Binding("s", "start", "Start stopped"),
         Binding("escape", "focus_list", "List", show=False),
         Binding("tab", "toggle_focus", "List/message", show=False, priority=True),
         Binding("shift+tab", "toggle_focus", "List/message", show=False, priority=True),
@@ -237,8 +240,13 @@ class RemoteSessions(App[None]):
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
                  history: int = 100, platform: str = "web_claude_ai",
                  panes: Callable[[], dict[str, _tmux.Pane]] | None = None,
-                 typer: Callable[[_tmux.Pane, str], None] = _tmux.type_into) -> None:
+                 typer: Callable[[_tmux.Pane, str], None] = _tmux.type_into,
+                 restarter: _restart.Fleet | None = None) -> None:
         super().__init__()
+        # Starts a stopped session again (`s`, or the button that replaces its transcript)
+        self.restarter = restarter
+        self.starting: set[str] = set()  # sessions whose start is under way
+        self.stopped_view: str | None = None  # stopped session whose start button is shown
         # Messages you type go into the session's tmux pane when *panes* is given (it maps
         # cse_ ids to panes, e.g. `_tmux.census`), else over the API on the phone's lane.
         self.find_panes, self.typer = panes, typer
@@ -262,6 +270,9 @@ class RemoteSessions(App[None]):
                 yield Static(id="info")
                 yield Static(id="pending")
                 yield Transcript(id="log", wrap=True, markup=False, auto_scroll=True)
+                with Vertical(id="stopped"):
+                    yield Static(id="stopped-text")
+                    yield Button("▶ Start again (s)", id="start", variant="success")
                 yield MessageBox(placeholder="message to the highlighted session "
                                              "(Enter sends, Ctrl+J new line)",
                                  soft_wrap=True, show_line_numbers=False,
@@ -367,6 +378,7 @@ class RemoteSessions(App[None]):
     def _show_info(self) -> None:
         r = self._row(self.current)
         info = self.query_one("#info", Static)
+        self._show_mode(r)
         if r is None:
             info.update("")
             return
@@ -375,19 +387,55 @@ class RemoteSessions(App[None]):
         info.update(Text.assemble((f"{r.dot} {r.title}", "bold"), f"  {r.id}  {status}  {ctx}",
                                   (r.summary, "italic")))
 
+    def _show_mode(self, r: SessionRow | None) -> None:
+        """A stopped session shows no transcript and no message box, but a button to start
+        it again. When the session runs again, its transcript is read anew."""
+        stopped = r is not None and r.stopped
+        shown, self.stopped_view = self.stopped_view, (r.id if r is not None and stopped
+                                                       else None)
+        self.query_one("#stopped", Vertical).display = stopped
+        self.query_one("#log", RichLog).display = not stopped
+        box = self.query_one("#msg", MessageBox)
+        box.display = not stopped
+        if r is None:
+            return
+        if not stopped:
+            if shown == r.id:  # it was stopped, it runs again
+                self._open(r.id)
+            return
+        if self.focused is box:
+            self.action_focus_list()
+        starting = r.id in self.starting
+        why = ("" if self.restarter is not None else
+               "\nNo fleet census in this TUI: start it where it ran.")
+        self.query_one("#stopped-text", Static).update(Text.assemble(
+            ("⏹ stopped", "bold"), ": no Claude Code process runs this session, so nothing "
+            "reads what you send. Start again resumes its conversation (claude --resume) in a "
+            "new tmux session, on the host and in the directory it ran in.", (why, "italic")))
+        button = self.query_one("#start", Button)
+        button.label = "⏳ starting…" if starting else "▶ Start again (s)"
+        button.disabled = starting or self.restarter is None
+
+    def _open(self, sid: str) -> None:
+        """Show *sid*'s transcript from scratch."""
+        self.last_seq = 0
+        self.tools.clear()
+        self.pending.clear()
+        self._show_pending()
+        self.query_one("#log", RichLog).clear()
+        r = self._row(sid)
+        if r is None or not r.stopped:
+            self.load_events(sid, self.history, fill=True)
+
     @on(DataTable.RowHighlighted, "#sessions")
     def highlighted(self, ev: DataTable.RowHighlighted) -> None:
         if ev.cursor_row != ev.data_table.cursor_row:
             return  # stale: the cursor moved again (e.g. list rebuilt) before we got here
         sid = ev.row_key.value
         if sid and sid != self.current:
-            self.current, self.last_seq = sid, 0
-            self.tools.clear()
-            self.pending.clear()
-            self._show_pending()
-            self.query_one("#log", RichLog).clear()
+            self.current = sid
+            self._open(sid)
             self._show_info()
-            self.load_events(sid, self.history, fill=True)
 
     @work(thread=True, exclusive=True, group="events")
     def load_events(self, sid: str, limit: int, fill: bool = False) -> None:
@@ -441,7 +489,7 @@ class RemoteSessions(App[None]):
 
     def poll(self) -> None:
         self.action_refresh()
-        if self.current:
+        if self.current and self.stopped_view != self.current:
             self.load_events(self.current, POLL_EVENTS)
 
     # --- actions ------------------------------------------------------------------
@@ -609,12 +657,55 @@ class RemoteSessions(App[None]):
             return
         self._later(self.action_refresh)
 
+    @on(Button.Pressed, "#start")
+    def start_pressed(self) -> None:
+        self.action_start()
+
+    def action_start(self) -> None:
+        r = self._row(self.current)
+        if r is None or not r.stopped or self.restarter is None or r.id in self.starting:
+            return
+        self.starting.add(r.id)
+        self._show_mode(r)
+        self._start(r.id, r.title)
+
+    @work(thread=True, group="start")
+    def _start(self, sid: str, title: str) -> None:
+        assert self.restarter is not None
+        try:
+            if sid not in self.restarter.origins:
+                self._later(self.notify, "🔎 looking on the fleet hosts for where it ran…")
+            origin = self.restarter.locate(sid)
+            if origin is None:
+                self._later(self._fail, RuntimeError(
+                    f"not started: no transcript bound to {sid} on "
+                    f"{', '.join(sorted(self.restarter.hosts | {self.restarter.here}))}"))
+                return
+            name = self.restarter.start(origin, title)
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            detail = getattr(err, "stderr", None) or str(err)
+            self._later(self._fail, RuntimeError(f"not started: {detail.strip()}"))
+            return
+        finally:
+            self._later(self._started, sid)
+        self._later(self.notify, f"▶️ started on {origin.host} in {origin.cwd}, "
+                                 f"tmux session {name}")
+        self._later(self.action_refresh)
+
+    def _started(self, sid: str) -> None:
+        self.starting.discard(sid)
+        self._show_mode(self._row(self.current))
+
     def action_open_web(self) -> None:
         if self.current:
             webbrowser.open(web_url(self.current))
 
     def action_focus_input(self) -> None:
-        self.query_one("#msg", MessageBox).focus()
+        """The message box; for a stopped session, the button that starts it."""
+        if self.stopped_view is not None and self.stopped_view == self.current:
+            self.query_one("#start", Button).focus()
+        else:
+            self.query_one("#msg", MessageBox).focus()
 
     def action_focus_list(self) -> None:
         self.query_one("#sessions", DataTable).focus()
@@ -624,7 +715,7 @@ class RemoteSessions(App[None]):
         skipping the transcript. Dialogs keep the normal focus chain."""
         if self.screen is not self.screen_stack[0]:
             self.screen.focus_next()
-        elif isinstance(self.focused, MessageBox):
+        elif isinstance(self.focused, (MessageBox, Button)):
             self.action_focus_list()
         else:
             self.action_focus_input()

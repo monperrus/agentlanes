@@ -4,13 +4,30 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
+import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
-from textual.widgets import DataTable, Input, RichLog, Static
+from textual.widgets import Button, DataTable, Input, RichLog, Static
 
 from ccrtui import RemoteSessions
 from ccrtui._app import MessageBox
+from ccrtui._restart import Fleet, Origin
+
+
+@pytest.fixture(autouse=True)
+def connected_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FakeServer sessions start disconnected, which the TUI shows as stopped (no
+    transcript): a session here runs unless its test says `connection_status=…`."""
+    add = FakeServer.add_session
+
+    def add_session(self: FakeServer, title: str, **extra: Any) -> str:
+        return add(self, title, **{"connection_status": "connected", **extra})
+
+    monkeypatch.setattr(FakeServer, "add_session", add_session)
 
 
 def make(server: FakeServer) -> RemoteSessions:
@@ -449,3 +466,82 @@ def test_desktop_clipboard_without_display_says_so(monkeypatch: object) -> None:
     monkeypatch.delenv("DISPLAY", raising=False)  # type: ignore[attr-defined]
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)  # type: ignore[attr-defined]
     assert desktop_clipboard("x") is False
+
+
+class FakeFleet(Fleet):
+    """A Fleet whose hosts answer from *found* (cse → `local\\tcwd`) and whose starts are
+    recorded; `release` holds a start until set."""
+
+    def __init__(self, tmp: Path, found: dict[str, str]) -> None:
+        self.started: list[tuple[Origin, str]] = []
+        super().__init__(cards=list, state=tmp / "origins.json", run=self._run,
+                         here="ash")
+        self.found = found
+
+    def _run(self, argv: list[str]) -> str:
+        return next((v for k, v in self.found.items() if k in argv[-1]), "")
+
+    def start(self, origin: Origin, title: str, now: datetime | None = None) -> str:
+        self.started.append((origin, title))
+        return "emotions-1432"
+
+
+def visible(app: RemoteSessions, wid: str) -> bool:
+    return bool(app.query_one(wid).display)
+
+
+async def test_stopped_session_shows_a_start_button_not_its_transcript(tmp_path: Path) -> None:
+    server = FakeServer()
+    s = server.add_session("emotions", connection_status="disconnected",
+                           last_event_at="2026-11-27T12:39:09Z")
+    server.worker_send(s, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "old words"}]}})
+    fleet = FakeFleet(tmp_path, {s: "f11e\t/home/m/emo\n"})
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         restarter=fleet)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
+        await asyncio.sleep(0.5)  # a few polls
+        assert not visible(app, "#log") and not visible(app, "#msg")
+        assert "old words" not in log_text(app)
+        assert "stopped" in str(app.query_one("#stopped-text", Static).render())
+
+        await pilot.press("tab")
+        assert isinstance(app.focused, Button), "Tab goes to the button, not a hidden box"
+        await pilot.press("enter")
+        await until(pilot, lambda: fleet.started == [(Origin("ash", "/home/m/emo", "f11e"),
+                                                     "emotions")])
+        await until(pilot, lambda: any("started on ash" in str(n.message)
+                                       for n in app._notifications))
+        assert not app.starting and not app.query_one("#start", Button).disabled
+
+        server.sessions[s].extra["connection_status"] = "connected"  # it runs again
+        await until(pilot, lambda: "old words" in log_text(app))
+        assert visible(app, "#log") and visible(app, "#msg") and not visible(app, "#stopped")
+
+
+async def test_start_key_says_so_when_no_host_has_the_transcript(tmp_path: Path) -> None:
+    server = FakeServer()
+    s = server.add_session("gone", connection_status="disconnected")
+    fleet = FakeFleet(tmp_path, {})
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         restarter=fleet)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
+        await pilot.press("s")
+        await until(pilot, lambda: any("no transcript bound to" in str(n.message)
+                                       for n in app._notifications))
+        assert fleet.started == []
+
+
+async def test_archived_session_keeps_its_transcript() -> None:
+    server = FakeServer()
+    s = server.add_session("old", connection_status="disconnected")
+    server.worker_send(s, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "archived words"}]}})
+    server.sessions[s].status = "archived"
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("a")
+        await until(pilot, lambda: "archived words" in log_text(app))
+        assert not visible(app, "#stopped")

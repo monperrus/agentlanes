@@ -21,7 +21,7 @@ trusted-device token: transcripts, interrupts, answers and archiving require it)
   Code's end-of-turn classifier, which files a turn that asks you something but also says
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
-  🟢 = a Claude Code process is attached, ⚪ = none (messages queue until one attaches),
+  🟢 = a Claude Code process is attached, ⚪ = none: stopped,
   📦 = archived. `age` = since created,
   `idle` = since its last event.
 - Right, top: the highlighted session's state, context window used and its `post_turn_summary`.
@@ -29,10 +29,13 @@ trusted-device token: transcripts, interrupts, answers and archiving require it)
   other sessions, ⌨️ prompts typed in the terminal, Claude's text as Markdown,
   🔧 tool calls with ↳ results, ⏳ background tasks. Bash calls show the full command (a heredoc only up to its
   opening line) and 3 lines of output; other tools show one line of each.
+  A stopped (⚪, not archived) session shows no transcript and no message box, but a
+  `▶ Start again` button (see below); once it runs again, its transcript comes back.
 
 ## Keys
 
 `y` allow (or answer a question) · `n` deny, with an optional reason for Claude ·
+`s` start a stopped session again (or `Tab`, `Enter` on the button) ·
 `↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list · `i` interrupt ·
 `e` rename · `x` archive (or restore in the archived view) · `a` toggle archived view ·
 `o` open on claude.ai · `r` refresh · `q` quit
@@ -70,6 +73,22 @@ Interrupts and permission answers always go over the API, with
 `--send-via api`). Without it Claude Code takes them as coming from another Claude
 session, not from you.
 
+## Starting a stopped session
+
+`s` (or the button) runs, on the host and in the directory where the session last ran,
+`tmux new-session -d -s <title>-HHMM -c <cwd>` with `claude --resume <local id>
+--remote-control <title> --dangerously-skip-permissions` in a login shell, with Claude
+Code's session identity variables unset (agent-fleet `fleet.json` `claude_session_env`).
+Same conversation; Claude Code decides whether it comes back under the same `cse_` id
+or as a new row.
+
+The API keeps no host or directory for a session. The TUI takes them from the fleet
+census cards while the session runs (host, cwd, transcript file) and keeps them in
+`~/.local/state/ccremote-tui/origins.json`. A session it never saw running is searched
+for on every census host and this one, in parallel (~30 s): the transcript
+`~/.claude/projects/*/*.jsonl` holding `"bridgeSessionId":"cse_…"` gives the local
+id (its file name) and the cwd (its first one). No match on any host: the TUI says so.
+
 ## Development
 
 ```
@@ -79,4 +98,5 @@ ruff check . && mypy ccrtui
 
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
 `ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
+`ccrtui/_restart.py` finds where a stopped session ran and starts it there;
 `ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.

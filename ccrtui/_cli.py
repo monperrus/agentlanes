@@ -1,7 +1,7 @@
 """ccremote-tui command line.
 
 Keys: ↑/↓ pick a session · m or Tab: type a message, Enter sends, Ctrl+J new line · Tab, Shift+Tab or Esc: back to the list
-      y allow or answer a permission prompt · n deny it · i interrupt · e rename · x archive/restore · a show archived · o open on claude.ai
+      y allow or answer a permission prompt · n deny it · s start a stopped session again · i interrupt · e rename · x archive/restore · a show archived · o open on claude.ai
       r refresh · q quit
 """
 
@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 from ccremote import _api, from_file
 
-from . import _tmux
+from . import _restart
 from ._app import RemoteSessions
 
 
@@ -47,8 +47,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ no claude.ai login usable: {err!r}", file=sys.stderr)
         return 1
     with httpx.Client(timeout=20) as http:
-        panes = _tmux.census if a.send_via == "tmux" else None
-        RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes).run()
+        fleet = _restart.Fleet()
+        panes = fleet.census if a.send_via == "tmux" else None
+        RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes,
+                       restarter=fleet).run()
     return 0
 
 

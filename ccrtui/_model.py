@@ -76,6 +76,11 @@ class SessionRow:
         return BUCKETS.get(self.bucket, UNKNOWN_BUCKET)[0]
 
     @property
+    def stopped(self) -> bool:
+        """Not archived and no Claude Code process attached: nothing runs it."""
+        return not self.connected and not self.archived
+
+    @property
     def dot(self) -> str:
         if self.archived:
             return "📦"
