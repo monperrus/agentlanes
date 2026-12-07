@@ -369,11 +369,19 @@ class RemoteSessions(App[None]):
             listed += 1
             for d in mine:
                 owners[d["id"]] = acct
-                raw.append({**d, "x_account": acct.label if several else ""})
+                raw.append({**d, "x_account": acct.label if several else "",
+                            "x_host": self._host_of(d["id"])})
         if not listed:
             return
         self.account_of = owners
         self._later(self._show_rows, select_sessions(raw, self.show_archived, self._asking(raw)))
+
+    def _host_of(self, sid: str) -> str:
+        """The host *sid* runs on (its pane in the last census), else last ran on."""
+        if pane := self.panes.get(sid):
+            return pane.host
+        origin = self.restarter.origins.get(sid) if self.restarter is not None else None
+        return origin.host if origin else ""
 
     def _asking(self, raw: list[Json]) -> set[str]:
         """Ids of the review_ready sessions that ask you something (`asks_you`). Reads a
@@ -420,7 +428,7 @@ class RemoteSessions(App[None]):
 
     @staticmethod
     def _cells(r: SessionRow) -> tuple[str, ...]:
-        return (r.dot, r.state, r.account, r.title[:40], age(r.created_at),
+        return (r.dot, r.state, r.where, r.title[:40], age(r.created_at),
                 age(r.last_event_at))
 
     def _row(self, sid: str | None) -> SessionRow | None:

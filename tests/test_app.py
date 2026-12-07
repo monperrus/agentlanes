@@ -642,6 +642,30 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
         assert len(said) == 1 and "401" in str(said[0].message)
 
 
+async def test_the_list_says_account_and_host_the_session_runs_or_last_ran_on(
+        tmp_path: Path) -> None:
+    from ccrtui._tmux import Pane
+    a, b = FakeServer(), FakeServer()
+    a.add_session("alpha", last_event_at="2026-12-07T10:00:00Z")
+    beta = b.add_session("beta", last_event_at="2026-12-07T11:00:00Z")
+    gamma = b.add_session("gamma", last_event_at="2026-12-07T09:00:00Z")
+    http, accounts = two_accounts(a, b)
+    fleet = Fleet(cards=list, state=tmp_path / "origins.json", here="ash")
+    fleet.origins[gamma] = Origin("cedar", "/w", "s", "")  # stopped: remembered origin
+    app = RemoteSessions(http, lambda: Credentials("nobody", None), interval=0.2,
+                         panes=lambda: {beta: Pane("hazelbranch", "%1")},
+                         restarter=fleet, accounts=lambda _: accounts)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+
+        def where() -> dict[str, str]:
+            return {str(table.get_row_at(i)[3]): str(table.get_row_at(i)[2])
+                    for i in range(table.row_count)}
+        await until(pilot, lambda: where() == {"alpha": "alice",
+                                               "beta": "hazelbra@hazelbranch",
+                                               "gamma": "hazelbra@cedar"})
+
+
 async def test_a_refused_start_names_accounts_by_label(tmp_path: Path) -> None:
     import subprocess
 

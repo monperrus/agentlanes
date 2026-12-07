@@ -67,6 +67,12 @@ class SessionRow:
     context_pct: int | None
     created_at: str = ""
     account: str = ""  # label of the account it belongs to; "" when there is only one
+    host: str = ""  # host it runs or last ran on, per the census; "" when unknown
+
+    @property
+    def where(self) -> str:
+        """`hazelbra@willow`: account and host, each left out when unknown."""
+        return "@".join(x for x in (self.account, self.host) if x)
 
     @property
     def state(self) -> str:
@@ -113,6 +119,7 @@ def session_row(d: Json) -> SessionRow:
         context_pct=pct,
         created_at=d.get("created_at") or "",
         account=d.get("x_account") or "",
+        host=d.get("x_host") or "",
     )
 
 

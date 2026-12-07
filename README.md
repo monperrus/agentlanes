@@ -40,8 +40,9 @@ only that file's account.
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
   🟢 = a Claude Code process is attached, ⚪ = none: stopped,
-  📦 = archived. With several accounts, the third column is the session's account (its
-  email's local part). `age` = since created, `idle` = since its last event.
+  📦 = archived. The third column says whose and where: `hazelbra@willow` = the account
+  (its email's local part, shown with several accounts) and the host the session runs or
+  last ran on (known from the census). `age` = since created, `idle` = since its last event.
 - Right, top: the highlighted session's state, context window used, account (with several)
   and its `post_turn_summary`.
 - Right, below: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
