@@ -244,11 +244,11 @@ class RemoteSessions(App[None]):
                  panes: Callable[[], dict[str, _tmux.Pane]] | None = None,
                  typer: Callable[[_tmux.Pane, str], None] = _tmux.type_into,
                  restarter: _restart.Fleet | None = None,
-                 accounts: Callable[[], list[Account]] | None = None) -> None:
+                 accounts: Callable[[list[Account]], list[Account]] | None = None) -> None:
         super().__init__()
         # Every account's sessions are listed; each session is driven with its account's
-        # credentials. *creds* serves until *accounts* (discovery, rerun after each census)
-        # finds any; without it, *creds* is the only account.
+        # credentials. *creds* serves until *accounts* (discovery, rerun after each census,
+        # given the accounts known so far) finds any; without it, *creds* is the only account.
         self.find_accounts = accounts
         self.accounts: list[Account] = [Account("", "", "", "", creds)]
         self.account_of: dict[str, Account] = {}  # session id → its account
@@ -337,7 +337,7 @@ class RemoteSessions(App[None]):
     def refresh_accounts(self) -> None:
         assert self.find_accounts is not None
         try:
-            found = self.find_accounts()
+            found = self.find_accounts(self.accounts)
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             self._later(self._fail, err)
             return

@@ -91,24 +91,31 @@ class RemoteCredentials:
             return self.cached
 
 
-def scan(host: str, run: Run, here: str) -> list[dict[str, Any]]:
-    """The logins in *host*'s config dirs; [] when it does not answer."""
+def scan(host: str, run: Run, here: str) -> list[dict[str, Any]] | None:
+    """The logins in *host*'s config dirs; None when it does not answer."""
     try:
         out = json.loads(run(on_host(host, SCAN, here)) or "[]")
     except (OSError, ValueError, subprocess.SubprocessError):
-        return []
+        return None
+    if not isinstance(out, list):
+        return None
     return [d for d in out if isinstance(d, dict) and d.get("account") and d.get("dir")]
 
 
-def discover(hosts: Iterable[str], run: Run, here: str) -> list[Account]:
+def discover(hosts: Iterable[str], run: Run, here: str,
+             known: Iterable[Account] = ()) -> list[Account]:
     """One Account per account uuid: this host's first dir holding it (read from its file),
-    else the first other host's (read over ssh). This host's accounts come first."""
+    else the first other host's (read over ssh). This host's accounts come first.
+
+    A *known* account not found again is kept when its host did not answer or was not
+    asked (a census that missed it): only a host that answers without it drops it."""
     others = sorted(set(hosts) - {here})
     with ThreadPoolExecutor(max_workers=8) as pool:
         found = list(pool.map(lambda h: (h, scan(h, run, here)), [here, *others]))
+    answered = {host for host, logins in found if logins is not None}
     accounts: dict[str, Account] = {}
     for host, logins in found:
-        for d in logins:
+        for d in logins or []:
             if d["account"] in accounts:
                 continue
             path = d["dir"] + "/.credentials.json"
@@ -116,4 +123,7 @@ def discover(hosts: Iterable[str], run: Run, here: str) -> list[Account]:
                                         else RemoteCredentials(host, path, run, here))
             accounts[d["account"]] = Account(d["account"], label_of(d["email"], d["account"]),
                                              host, d["dir"], creds)
+    for a in known:
+        if a.uuid and a.uuid not in accounts and a.host not in answered:
+            accounts[a.uuid] = a
     return list(accounts.values())

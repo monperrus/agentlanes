@@ -623,7 +623,7 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
     broken = Account("uuid-c", "broken", "oak", "/h/.claude",
                      lambda: Credentials("C:x", TRUSTED))
     app = RemoteSessions(http, lambda: Credentials("nobody", None), interval=0.2,
-                         accounts=lambda: [*accounts, broken])
+                         accounts=lambda _: [*accounts, broken])
     async with app.run_test(size=(140, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 2)
@@ -657,7 +657,7 @@ async def test_a_refused_start_names_accounts_by_label(tmp_path: Path) -> None:
                                 "owns this session\n")
 
     app = RemoteSessions(http, lambda: Credentials("nobody", None), interval=0.2,
-                         accounts=lambda: accounts,
+                         accounts=lambda _: accounts,
                          restarter=Refusing(tmp_path, {s: "f11e\t/home/m/emo\t\n"}))
     async with app.run_test(size=(140, 40)) as pilot:
         await until(pilot, lambda: app.current == s and visible(app, "#stopped"))

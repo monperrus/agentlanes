@@ -58,6 +58,22 @@ def test_one_account_per_uuid_this_host_first_default_dir_first(tmp_path: Path) 
     assert accounts[2].creds() == Credentials("wil", "td-wil")
 
 
+def test_a_known_account_is_kept_while_its_host_is_silent_dropped_once_it_answers(
+        tmp_path: Path) -> None:
+    here, wil = tmp_path / "here", tmp_path / "willow"
+    login(here, ".claude", "A", "alice@example.com")
+    login(wil, ".claude", "C", "hazelbranch@example.org")
+    homes = {"here": here, "willow": wil}
+    known = discover(["willow"], fleet_run(homes), "here")
+    assert [a.uuid for a in known] == ["A", "C"]
+    del homes["willow"]  # ssh fails
+    assert discover(["willow"], fleet_run(homes), "here", known) == known
+    assert discover([], fleet_run(homes), "here", known) == known, "census missed the host"
+    homes["willow"] = wil
+    (wil / ".claude" / ".credentials.json").unlink()  # logged out: it answers without C
+    assert [a.uuid for a in discover(["willow"], fleet_run(homes), "here", known)] == ["A"]
+
+
 def test_a_dir_without_login_or_without_account_is_skipped(tmp_path: Path) -> None:
     here = tmp_path / "here"
     (here / ".claude-empty").mkdir(parents=True)

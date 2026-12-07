@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         fleet = _restart.Fleet()
         panes = fleet.census if a.send_via == "tmux" else None
         accounts = None if a.credentials else (
-            lambda: _accounts.discover(fleet.hosts, fleet.run, fleet.here))
+            lambda known: _accounts.discover(fleet.hosts, fleet.run, fleet.here, known))
         RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes,
                        restarter=fleet, accounts=accounts).run()
     return 0
