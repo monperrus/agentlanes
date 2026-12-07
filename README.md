@@ -79,8 +79,14 @@ session, not from you.
 `tmux new-session -d -s <title>-HHMM -c <cwd>` with `claude --resume <local id>
 --remote-control <title> --dangerously-skip-permissions` in a login shell, with Claude
 Code's session identity variables unset (agent-fleet `fleet.json` `claude_session_env`).
-Same conversation; Claude Code decides whether it comes back under the same `cse_` id
-or as a new row.
+Claude Code may attach the resumed conversation to a new `cse_` session (a new row) and
+leave the stopped row as it is; its panel keeps how the start went (host, tmux session,
+or why not).
+
+Only where the host's Claude Code is logged in as the account that owns the session (the
+`ownerAccountUuid` of the transcript's line bound to that `cse_` id, against the host's
+`.claude.json` `oauthAccount`). Logged in as another account, the new session would belong
+to it, out of this TUI's sight, so the TUI refuses and says so.
 
 The API keeps no host or directory for a session. The TUI takes them from the fleet
 census cards while the session runs (host, cwd, transcript file) and keeps them in

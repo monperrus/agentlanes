@@ -91,14 +91,38 @@ def tmux_name(title: str, now: datetime) -> str:
     return f"{base}-{now:%H%M}"
 
 
-def start_script(origin: Origin, title: str, name: str) -> str:
+WRONG_ACCOUNT = 4  # exit status of start_script when the host's login does not own the session
+# The claude.ai account this host's Claude Code is logged in as (`.claude.json` oauthAccount).
+_ACCOUNT_PY = ("import json, os; d = json.load(open(os.path.join(os.environ.get("
+               "'CLAUDE_CONFIG_DIR') or os.path.expanduser('~'), '.claude.json'))); "
+               "print((d.get('oauthAccount') or {}).get('accountUuid', ''))")
+
+
+def start_script(cse: str, origin: Origin, title: str, name: str) -> str:
     """`tmux new-session` running `claude --resume` in a login shell (PATH as in a terminal),
-    with the identity of any Claude session around unset."""
+    with the identity of any Claude session around unset.
+
+    Only when the host's Claude Code is logged in as the account that owns the session
+    (`ownerAccountUuid` of the transcript's line bound to *cse*; a resume under another
+    account appends a line of its own, bound to its new session): logged in as another one, the resumed
+    conversation becomes a Remote Control session of that account, which this TUI does not
+    see. Else exits WRONG_ACCOUNT, saying so on stderr."""
     claude = shlex.join(["claude", "--resume", origin.session, "--remote-control", title,
                          "--dangerously-skip-permissions"])
     cmd = shlex.join(["env", *[x for v in SESSION_ENV for x in ("-u", v)],
                       "bash", "-lc", f"exec {claude}"])
-    return shlex.join(["tmux", "new-session", "-d", "-s", name, "-c", origin.cwd, cmd])
+    tmux = shlex.join(["tmux", "new-session", "-d", "-s", name, "-c", origin.cwd, cmd])
+    if not re.fullmatch(r"cse_\w+", cse):
+        raise ValueError(f"not a session id: {cse!r}")
+    transcript = f'"$HOME"/.claude/projects/*/{shlex.quote(origin.session + ".jsonl")}'
+    return (f"f=$(ls {transcript} 2>/dev/null | head -n1); "
+            f"""owner=$([ -n "$f" ] && grep -F '"bridgeSessionId":"{cse}"' "$f" | """
+            """grep -o '"ownerAccountUuid":"[^"]*"' | head -n1 | cut -d'"' -f4); """
+            f"acct=$(python3 -c {shlex.quote(_ACCOUNT_PY)} 2>/dev/null); "
+            'if [ -n "$owner" ] && [ "$owner" != "$acct" ]; then '
+            'echo "its Claude Code is logged in as account ${acct:-unknown}, not $owner that '
+            'owns this session: resumed there, it would belong to that account, out of this '
+            f'TUI\'s sight" >&2; exit {WRONG_ACCOUNT}; fi; {tmux}')
 
 
 def _run(argv: list[str]) -> str:
@@ -167,8 +191,9 @@ class Fleet:
             self._save()
         return origin
 
-    def start(self, origin: Origin, title: str, now: datetime | None = None) -> str:
-        """Start it; returns the tmux session name. Raises OSError / SubprocessError."""
+    def start(self, cse: str, origin: Origin, title: str, now: datetime | None = None) -> str:
+        """Start *cse* again; returns the tmux session name. Raises OSError / SubprocessError
+        (exit WRONG_ACCOUNT: the host's login does not own it)."""
         name = tmux_name(title, now or datetime.now())
-        self.run(on_host(origin.host, start_script(origin, title, name), self.here))
+        self.run(on_host(origin.host, start_script(cse, origin, title, name), self.here))
         return name

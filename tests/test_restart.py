@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from ccrtui._restart import (
+    WRONG_ACCOUNT,
     Fleet,
     Origin,
     find_script,
@@ -81,15 +82,62 @@ def test_find_script_refuses_what_is_not_a_session_id() -> None:
         find_script("cse_x'; rm -rf ~; '")
 
 
-def test_start_script_resumes_in_tmux_with_a_login_shell_and_no_inherited_identity() -> None:
-    o = Origin("willow", "/home/m/emo dir", "f11e")
-    argv = shlex.split(start_script(o, "emotions", "emotions-1432"))
-    assert argv[:7] == ["tmux", "new-session", "-d", "-s", "emotions-1432", "-c", "/home/m/emo dir"]
-    inner = shlex.split(argv[7])
+ME, OTHER = "3038b0df", "456d1fb7"
+
+
+def run_start(home: Path, origin: Origin, account: str | None,
+              owner: str | None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run start_script for real: *home* logged in as *account* (None: no .claude.json),
+    the transcript owned by *owner* (None: no transcript); `tmux` records its argv."""
+    if account is not None:
+        (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": account}}))
+    if owner is not None:
+        write_transcript(home, "-home-m-emo", origin.session, CSE, ["/home/m/emo"])
+        f = home / ".claude" / "projects" / "-home-m-emo" / f"{origin.session}.jsonl"
+        f.write_text(f.read_text().replace('"bridgeSessionId"',
+                                           f'"ownerAccountUuid":"{owner}","bridgeSessionId"')
+                     + json.dumps({"type": "bridge-session", "ownerAccountUuid": OTHER,
+                                   "bridgeSessionId": "cse_later"}, separators=(",", ":")) + "\n")
+    bin_ = home / "bin"
+    bin_.mkdir(exist_ok=True)
+    log = home / "tmux.argv"
+    (bin_ / "tmux").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {log}\n')
+    (bin_ / "tmux").chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "PATH": f"{bin_}:{os.environ['PATH']}"}
+    env.pop("CLAUDE_CONFIG_DIR", None)
+    r = subprocess.run(on_host("here", start_script(CSE, origin, "emotions", "emotions-1432"), "here"),
+                       check=False, capture_output=True, text=True, env=env)
+    return r, (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_start_script_resumes_in_tmux_with_a_login_shell_and_no_inherited_identity(
+        tmp_path: Path) -> None:
+    r, argv = run_start(tmp_path, Origin("willow", "/home/m/emo dir", "f11e"), ME, ME)
+    assert r.returncode == 0, r.stderr
+    assert argv[:6] == ["new-session", "-d", "-s", "emotions-1432", "-c", "/home/m/emo dir"]
+    assert len(argv) == 7
+    inner = shlex.split(argv[6])
     assert inner[0] == "env" and "CLAUDE_CODE_CHILD_SESSION" in inner
     assert inner[-3:-1] == ["bash", "-lc"]
     assert shlex.split(inner[-1]) == ["exec", "claude", "--resume", "f11e", "--remote-control",
                                       "emotions", "--dangerously-skip-permissions"]
+
+
+def test_start_script_refuses_a_host_logged_in_as_another_account(tmp_path: Path) -> None:
+    r, argv = run_start(tmp_path, Origin("willow", "/home/m/emo", "f11e"), OTHER, ME)
+    assert r.returncode == WRONG_ACCOUNT and argv == []
+    assert f"logged in as account {OTHER}, not {ME}" in r.stderr
+
+
+def test_start_script_refuses_a_host_not_logged_in(tmp_path: Path) -> None:
+    r, argv = run_start(tmp_path, Origin("willow", "/home/m/emo", "f11e"), None, ME)
+    assert r.returncode == WRONG_ACCOUNT and argv == []
+    assert "account unknown" in r.stderr
+
+
+def test_start_script_starts_when_the_transcript_names_no_owner(tmp_path: Path) -> None:
+    r, argv = run_start(tmp_path, Origin("willow", "/home/m/emo", "f11e"), OTHER, None)
+    assert r.returncode == 0 and argv[:2] == ["new-session", "-d"]
 
 
 def test_tmux_name_is_a_valid_session_name() -> None:
@@ -141,7 +189,7 @@ def test_fleet_start_runs_the_start_script_on_the_origin_host(tmp_path: Path) ->
         return ""
 
     f = Fleet(cards=list, state=tmp_path / "o.json", run=run, here="ash")
-    name = f.start(Origin("willow", "/home/m/emo", "f11e"), "emotions",
+    name = f.start(CSE, Origin("willow", "/home/m/emo", "f11e"), "emotions",
                    datetime(2026, 12, 7, 14, 32))
     assert name == "emotions-1432"
     assert ran[0][0] == "ssh" and ran[0][-2] == "willow"

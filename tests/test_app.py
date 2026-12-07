@@ -481,7 +481,7 @@ class FakeFleet(Fleet):
     def _run(self, argv: list[str]) -> str:
         return next((v for k, v in self.found.items() if k in argv[-1]), "")
 
-    def start(self, origin: Origin, title: str, now: datetime | None = None) -> str:
+    def start(self, cse: str, origin: Origin, title: str, now: datetime | None = None) -> str:
         self.started.append((origin, title))
         return "emotions-1432"
 
@@ -511,8 +511,10 @@ async def test_stopped_session_shows_a_start_button_not_its_transcript(tmp_path:
         await pilot.press("enter")
         await until(pilot, lambda: fleet.started == [(Origin("ash", "/home/m/emo", "f11e"),
                                                      "emotions")])
-        await until(pilot, lambda: any("started on ash" in str(n.message)
+        await until(pilot, lambda: any("on ash in /home/m/emo" in str(n.message)
                                        for n in app._notifications))
+        assert "tmux session emotions-1432" in str(app.query_one("#stopped-text",
+                                                                 Static).render())
         assert not app.starting and not app.query_one("#start", Button).disabled
 
         server.sessions[s].extra["connection_status"] = "connected"  # it runs again
@@ -545,3 +547,26 @@ async def test_archived_session_keeps_its_transcript() -> None:
         await pilot.press("a")
         await until(pilot, lambda: "archived words" in log_text(app))
         assert not visible(app, "#stopped")
+
+
+async def test_a_refused_start_says_why_on_the_stopped_panel(tmp_path: Path) -> None:
+    import subprocess
+
+    class Refusing(FakeFleet):
+        def start(self, cse: str, origin: Origin, title: str,
+                  now: datetime | None = None) -> str:
+            raise subprocess.CalledProcessError(4, ["ssh"], "", "logged in as account 456d\n")
+
+    server = FakeServer()
+    s = server.add_session("emotions", connection_status="disconnected")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         restarter=Refusing(tmp_path, {s: "f11e\t/home/m/emo\n"}))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
+        await pilot.press("s")
+        text = app.query_one("#stopped-text", Static)
+        await until(pilot, lambda: "not started on ash: logged in as account 456d"
+                    in str(text.render()))
+        await asyncio.sleep(0.5)  # polls redraw the panel: the reason stays
+        assert "logged in as account 456d" in str(text.render())
+

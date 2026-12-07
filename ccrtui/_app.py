@@ -8,6 +8,7 @@ import os
 import subprocess
 import webbrowser
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, ClassVar
 
 import httpx
@@ -247,6 +248,7 @@ class RemoteSessions(App[None]):
         self.restarter = restarter
         self.starting: set[str] = set()  # sessions whose start is under way
         self.stopped_view: str | None = None  # stopped session whose start button is shown
+        self.start_notes: dict[str, str] = {}  # session → how its last start went
         # Messages you type go into the session's tmux pane when *panes* is given (it maps
         # cse_ ids to panes, e.g. `_tmux.census`), else over the API on the phone's lane.
         self.find_panes, self.typer = panes, typer
@@ -411,7 +413,8 @@ class RemoteSessions(App[None]):
         self.query_one("#stopped-text", Static).update(Text.assemble(
             ("⏹ stopped", "bold"), ": no Claude Code process runs this session, so nothing "
             "reads what you send. Start again resumes its conversation (claude --resume) in a "
-            "new tmux session, on the host and in the directory it ran in.", (why, "italic")))
+            "new tmux session, on the host and in the directory it ran in.", (why, "italic"),
+            ("\n\n" + self.start_notes[r.id]) if r.id in self.start_notes else ""))
         button = self.query_one("#start", Button)
         button.label = "⏳ starting…" if starting else "▶ Start again (s)"
         button.disabled = starting or self.restarter is None
@@ -672,28 +675,33 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="start")
     def _start(self, sid: str, title: str) -> None:
         assert self.restarter is not None
+        if sid not in self.restarter.origins:
+            self._later(self.notify, "🔎 looking on the fleet hosts for where it ran…")
+        where = "the fleet hosts"
         try:
-            if sid not in self.restarter.origins:
-                self._later(self.notify, "🔎 looking on the fleet hosts for where it ran…")
             origin = self.restarter.locate(sid)
             if origin is None:
-                self._later(self._fail, RuntimeError(
-                    f"not started: no transcript bound to {sid} on "
-                    f"{', '.join(sorted(self.restarter.hosts | {self.restarter.here}))}"))
+                hosts = ", ".join(sorted(self.restarter.hosts | {self.restarter.here}))
+                self._later(self._started, sid, False,
+                            f"❌ not started: no transcript bound to {sid} on {hosts}")
                 return
-            name = self.restarter.start(origin, title)
+            where = origin.host
+            name = self.restarter.start(sid, origin, title)
         except (OSError, ValueError, subprocess.SubprocessError) as err:
-            detail = getattr(err, "stderr", None) or str(err)
-            self._later(self._fail, RuntimeError(f"not started: {detail.strip()}"))
+            detail = (getattr(err, "stderr", None) or str(err)).strip()
+            self._later(self._started, sid, False, f"❌ not started on {where}: {detail}")
             return
-        finally:
-            self._later(self._started, sid)
-        self._later(self.notify, f"▶️ started on {origin.host} in {origin.cwd}, "
-                                 f"tmux session {name}")
+        self._later(self._started, sid, True,
+                    f"▶️ started at {datetime.now():%H:%M} on {origin.host} in {origin.cwd}, "
+                    f"tmux session {name}. Claude Code may attach it as a new session "
+                    "(a new row) and leave this one stopped.")
         self._later(self.action_refresh)
 
-    def _started(self, sid: str) -> None:
+    def _started(self, sid: str, ok: bool, note: str) -> None:
+        """Say how the start went, and keep it on the session's stopped panel."""
         self.starting.discard(sid)
+        self.start_notes[sid] = note
+        self.notify(note[:300], severity="information" if ok else "error")
         self._show_mode(self._row(self.current))
 
     def action_open_web(self) -> None:
