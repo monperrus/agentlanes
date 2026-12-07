@@ -640,3 +640,28 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
         await asyncio.sleep(0.6)  # polls go on: the broken account is said once
         said = [n for n in app._notifications if "broken (oak:/h/.claude)" in str(n.message)]
         assert len(said) == 1 and "401" in str(said[0].message)
+
+
+async def test_a_refused_start_names_accounts_by_label(tmp_path: Path) -> None:
+    import subprocess
+
+    a, b = FakeServer(), FakeServer()
+    s = a.add_session("emotions", connection_status="disconnected")
+    http, accounts = two_accounts(a, b)
+
+    class Refusing(FakeFleet):
+        def start(self, cse: str, origin: Origin, title: str,
+                  now: datetime | None = None) -> str:
+            raise subprocess.CalledProcessError(
+                4, ["ssh"], "", "~/.claude is logged in as account uuid-b, not uuid-a that "
+                                "owns this session\n")
+
+    app = RemoteSessions(http, lambda: Credentials("nobody", None), interval=0.2,
+                         accounts=lambda: accounts,
+                         restarter=Refusing(tmp_path, {s: "f11e\t/home/m/emo\t\n"}))
+    async with app.run_test(size=(140, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
+        await pilot.press("s")
+        text = app.query_one("#stopped-text", Static)
+        await until(pilot, lambda: "account hazelbra (uuid-b), not alice (uuid-a)"
+                    in str(text.render()))

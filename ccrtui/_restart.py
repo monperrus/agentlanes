@@ -43,6 +43,13 @@ class Origin:
     host: str
     cwd: str
     session: str  # Claude Code's local session id: the transcript's file name, what --resume takes
+    config: str = ""  # the config dir holding the transcript (CLAUDE_CONFIG_DIR); "" = ~/.claude
+
+
+def config_of(transcript: str) -> str:
+    """`/home/m/.claude-work/projects/-r/x.jsonl` → `/home/m/.claude-work`; "" for ~/.claude."""
+    head, sep, _ = transcript.partition("/projects/")
+    return "" if not sep or Path(head).name == ".claude" else head
 
 
 def origins_from_cards(cards: list[dict[str, Any]]) -> dict[str, Origin]:
@@ -58,21 +65,28 @@ def origins_from_cards(cards: list[dict[str, Any]]) -> dict[str, Origin]:
                  if r.get("means") == "claude-transcript"]
         session = Path(files[0]).stem if files else x.get("session", "")
         if rc and x.get("host") and x.get("cwd") and session:
-            out["cse_" + rc.removeprefix(_tmux.RC_SCHEME)] = Origin(x["host"], x["cwd"], session)
+            out["cse_" + rc.removeprefix(_tmux.RC_SCHEME)] = Origin(
+                x["host"], x["cwd"], session, config_of(files[0]) if files else "")
     return out
 
 
-def find_script(cse: str) -> str:
-    """Shell that prints `<local id>\\t<cwd>` of the transcript bound to *cse*, or nothing.
-    The cwd is the transcript's first one: the directory claude started in, whose project
-    folder --resume reads."""
+def _check_cse(cse: str) -> None:
     if not re.fullmatch(r"cse_\w+", cse):
         raise ValueError(f"not a session id: {cse!r}")
+
+
+def find_script(cse: str) -> str:
+    """Shell that prints `<local id>\\t<cwd>\\t<config dir>` of the transcript bound to
+    *cse* in any config dir (`~/.claude*/projects`), or nothing. The cwd is the transcript's
+    first one: the directory claude started in, whose project folder --resume reads. The
+    config dir is empty for ~/.claude."""
+    _check_cse(cse)
     pat = shlex.quote(f'"bridgeSessionId":"{cse}"')
-    return (f'f=$(grep -rlF --include="*.jsonl" {pat} "$HOME/.claude/projects" 2>/dev/null '
+    return (f'f=$(grep -rlF --include="*.jsonl" {pat} "$HOME"/.claude*/projects 2>/dev/null '
             '| head -n1); [ -n "$f" ] || exit 0; '
             """cwd=$(grep -o '"cwd":"[^"]*"' "$f" | head -n1 | cut -d'"' -f4); """
-            r'printf "%s\t%s\n" "$(basename "$f" .jsonl)" "$cwd"')
+            'd=${f%/projects/*}; [ "$d" = "$HOME/.claude" ] && d=""; '
+            r'printf "%s\t%s\t%s\n" "$(basename "$f" .jsonl)" "$cwd" "$d"')
 
 
 def on_host(host: str, script: str, here: str) -> list[str]:
@@ -80,9 +94,9 @@ def on_host(host: str, script: str, here: str) -> list[str]:
 
 
 def parse_found(host: str, out: str) -> Origin | None:
-    line = out.strip().splitlines()[0] if out.strip() else ""
-    session, _, cwd = line.partition("\t")
-    return Origin(host, cwd, session) if session and cwd else None
+    line = out.strip("\n").splitlines()[0] if out.strip() else ""
+    session, cwd, config = (line.split("\t") + ["", ""])[:3]
+    return Origin(host, cwd, session, config) if session and cwd else None
 
 
 def tmux_name(title: str, now: datetime) -> str:
@@ -91,38 +105,43 @@ def tmux_name(title: str, now: datetime) -> str:
     return f"{base}-{now:%H%M}"
 
 
-WRONG_ACCOUNT = 4  # exit status of start_script when the host's login does not own the session
-# The claude.ai account this host's Claude Code is logged in as (`.claude.json` oauthAccount).
-_ACCOUNT_PY = ("import json, os; d = json.load(open(os.path.join(os.environ.get("
-               "'CLAUDE_CONFIG_DIR') or os.path.expanduser('~'), '.claude.json'))); "
+WRONG_ACCOUNT = 4  # exit status of start_script when the dir's login does not own the session
+# The claude.ai account a `.claude.json` (argv[1]) is logged in as (oauthAccount).
+_ACCOUNT_PY = ("import json, sys; d = json.load(open(sys.argv[1])); "
                "print((d.get('oauthAccount') or {}).get('accountUuid', ''))")
 
 
 def start_script(cse: str, origin: Origin, title: str, name: str) -> str:
     """`tmux new-session` running `claude --resume` in a login shell (PATH as in a terminal),
+    under the config dir holding the transcript (CLAUDE_CONFIG_DIR, unset for ~/.claude),
     with the identity of any Claude session around unset.
 
-    Only when the host's Claude Code is logged in as the account that owns the session
+    Only when that config dir is logged in as the account that owns the session
     (`ownerAccountUuid` of the transcript's line bound to *cse*; a resume under another
-    account appends a line of its own, bound to its new session): logged in as another one, the resumed
-    conversation becomes a Remote Control session of that account, which this TUI does not
-    see. Else exits WRONG_ACCOUNT, saying so on stderr."""
+    account appends a line of its own, bound to its new session): logged in as another one,
+    the resumed conversation becomes a Remote Control session of that account, not this one.
+    Else exits WRONG_ACCOUNT, saying so on stderr."""
+    _check_cse(cse)
     claude = shlex.join(["claude", "--resume", origin.session, "--remote-control", title,
                          "--dangerously-skip-permissions"])
-    cmd = shlex.join(["env", *[x for v in SESSION_ENV for x in ("-u", v)],
-                      "bash", "-lc", f"exec {claude}"])
+    env = [x for v in SESSION_ENV for x in ("-u", v)]
+    env += [f"CLAUDE_CONFIG_DIR={origin.config}"] if origin.config else ["-u", "CLAUDE_CONFIG_DIR"]
+    cmd = shlex.join(["env", *env, "bash", "-lc", f"exec {claude}"])
     tmux = shlex.join(["tmux", "new-session", "-d", "-s", name, "-c", origin.cwd, cmd])
-    if not re.fullmatch(r"cse_\w+", cse):
-        raise ValueError(f"not a session id: {cse!r}")
-    transcript = f'"$HOME"/.claude/projects/*/{shlex.quote(origin.session + ".jsonl")}'
-    return (f"f=$(ls {transcript} 2>/dev/null | head -n1); "
+    if origin.config:
+        cfg, login = shlex.quote(origin.config), shlex.quote(origin.config + "/.claude.json")
+        shown = origin.config
+    else:
+        cfg, login, shown = '"$HOME/.claude"', '"$HOME/.claude.json"', "~/.claude"
+    transcript = f'{cfg}/projects/*/{shlex.quote(origin.session + ".jsonl")}'
+    return (f"where={shlex.quote(shown)}; f=$(ls {transcript} 2>/dev/null | head -n1); "
             f"""owner=$([ -n "$f" ] && grep -F '"bridgeSessionId":"{cse}"' "$f" | """
             """grep -o '"ownerAccountUuid":"[^"]*"' | head -n1 | cut -d'"' -f4); """
-            f"acct=$(python3 -c {shlex.quote(_ACCOUNT_PY)} 2>/dev/null); "
+            f"acct=$(python3 -c {shlex.quote(_ACCOUNT_PY)} {login} 2>/dev/null); "
             'if [ -n "$owner" ] && [ "$owner" != "$acct" ]; then '
-            'echo "its Claude Code is logged in as account ${acct:-unknown}, not $owner that '
-            'owns this session: resumed there, it would belong to that account, out of this '
-            f'TUI\'s sight" >&2; exit {WRONG_ACCOUNT}; fi; {tmux}')
+            'echo "$where is logged in as account ${acct:-unknown}, not $owner that owns '
+            'this session: resumed there, it would belong to that account" >&2; '
+            f'exit {WRONG_ACCOUNT}; fi; {tmux}')
 
 
 def _run(argv: list[str]) -> str:

@@ -14,6 +14,7 @@ from ccrtui._restart import (
     WRONG_ACCOUNT,
     Fleet,
     Origin,
+    config_of,
     find_script,
     on_host,
     origins_from_cards,
@@ -44,8 +45,9 @@ def test_origins_from_cards_take_the_transcript_file_as_the_local_id() -> None:
                                          "cse_b": Origin("willow", "/home/m/s", "abcd")}
 
 
-def write_transcript(home: Path, folder: str, local: str, cse: str, cwds: list[str]) -> None:
-    d = home / ".claude" / "projects" / folder
+def write_transcript(home: Path, folder: str, local: str, cse: str, cwds: list[str],
+                     config: str = ".claude") -> None:
+    d = home / config / "projects" / folder
     d.mkdir(parents=True, exist_ok=True)
     lines = [{"type": "user", "cwd": c, "sessionId": local} for c in cwds]
     lines.insert(1, {"type": "bridge-session", "sessionId": local, "bridgeSessionId": cse})
@@ -85,15 +87,18 @@ def test_find_script_refuses_what_is_not_a_session_id() -> None:
 ME, OTHER = "3038b0df", "456d1fb7"
 
 
-def run_start(home: Path, origin: Origin, account: str | None,
-              owner: str | None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run start_script for real: *home* logged in as *account* (None: no .claude.json),
-    the transcript owned by *owner* (None: no transcript); `tmux` records its argv."""
+def run_start(home: Path, origin: Origin, account: str | None, owner: str | None,
+              config: str = ".claude") -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run start_script for real: *home*'s config dir *config* logged in as *account* (None:
+    no .claude.json), the transcript in it owned by *owner* (None: no transcript); `tmux`
+    records its argv."""
     if account is not None:
-        (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": account}}))
+        login = home / ".claude.json" if config == ".claude" else home / config / ".claude.json"
+        login.parent.mkdir(parents=True, exist_ok=True)
+        login.write_text(json.dumps({"oauthAccount": {"accountUuid": account}}))
     if owner is not None:
-        write_transcript(home, "-home-m-emo", origin.session, CSE, ["/home/m/emo"])
-        f = home / ".claude" / "projects" / "-home-m-emo" / f"{origin.session}.jsonl"
+        write_transcript(home, "-home-m-emo", origin.session, CSE, ["/home/m/emo"], config)
+        f = home / config / "projects" / "-home-m-emo" / f"{origin.session}.jsonl"
         f.write_text(f.read_text().replace('"bridgeSessionId"',
                                            f'"ownerAccountUuid":"{owner}","bridgeSessionId"')
                      + json.dumps({"type": "bridge-session", "ownerAccountUuid": OTHER,
@@ -194,3 +199,48 @@ def test_fleet_start_runs_the_start_script_on_the_origin_host(tmp_path: Path) ->
     assert name == "emotions-1432"
     assert ran[0][0] == "ssh" and ran[0][-2] == "willow"
     assert "claude --resume f11e" in ran[0][-1]
+
+
+def test_find_script_finds_a_transcript_in_another_config_dir(tmp_path: Path) -> None:
+    write_transcript(tmp_path, "-home-m-emo", "f11e", CSE, ["/home/m/emo"], ".claude-work")
+    write_transcript(tmp_path, "-home-m-x", "aaaa", "cse_other", ["/home/m/x"])
+    assert parse_found("h", run_find(tmp_path, CSE)) == Origin("h", "/home/m/emo", "f11e",
+                                                               str(tmp_path / ".claude-work"))
+
+
+def test_config_of_a_transcript_path() -> None:
+    assert config_of("/home/m/.claude-work/projects/-r/x.jsonl") == "/home/m/.claude-work"
+    assert config_of("/home/m/.claude/projects/-r/x.jsonl") == ""
+    assert config_of("/elsewhere/x.jsonl") == ""
+    cards = [card("cedar", CSE, "/r", "s", "/home/m/.claude-work/projects/-r/f263.jsonl")]
+    assert origins_from_cards(cards)[CSE].config == "/home/m/.claude-work"
+
+
+def test_origins_saved_before_config_dirs_still_load(tmp_path: Path) -> None:
+    state = tmp_path / "origins.json"
+    state.write_text(json.dumps({CSE: {"host": "h", "cwd": "/r", "session": "s"}}))
+    f = Fleet(cards=list, state=state, run=lambda argv: pytest.fail("searched"), here="h")
+    assert f.locate(CSE) == Origin("h", "/r", "s", "")
+
+
+def test_start_runs_under_the_config_dir_of_the_transcript_and_checks_its_login(
+        tmp_path: Path) -> None:
+    (tmp_path / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": OTHER}}))
+    o = Origin("willow", "/home/m/emo", "f11e", str(tmp_path / ".claude-work"))
+    r, argv = run_start(tmp_path, o, ME, ME, config=".claude-work")
+    assert r.returncode == 0, r.stderr
+    inner = shlex.split(argv[6])
+    assert f"CLAUDE_CONFIG_DIR={tmp_path / '.claude-work'}" in inner
+
+
+def test_start_refuses_a_config_dir_logged_in_as_another_account(tmp_path: Path) -> None:
+    o = Origin("willow", "/home/m/emo", "f11e", str(tmp_path / ".claude-work"))
+    r, argv = run_start(tmp_path, o, OTHER, ME, config=".claude-work")
+    assert r.returncode == WRONG_ACCOUNT and argv == []
+    assert f"{tmp_path / '.claude-work'} is logged in as account {OTHER}, not {ME}" in r.stderr
+
+
+def test_start_under_the_default_dir_unsets_an_inherited_config_dir(tmp_path: Path) -> None:
+    _, argv = run_start(tmp_path, Origin("h", "/home/m/emo", "f11e"), ME, ME)
+    inner = shlex.split(argv[6])
+    assert "CLAUDE_CONFIG_DIR" in inner and inner[inner.index("CLAUDE_CONFIG_DIR") - 1] == "-u"

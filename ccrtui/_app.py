@@ -754,6 +754,9 @@ class RemoteSessions(App[None]):
     def _started(self, sid: str, ok: bool, note: str) -> None:
         """Say how the start went, and keep it on the session's stopped panel."""
         self.starting.discard(sid)
+        for acct in self.accounts:  # an account uuid the script names → its label
+            if acct.uuid:
+                note = note.replace(acct.uuid, f"{acct.label} ({acct.uuid[:8]})")
         self.start_notes[sid] = note
         self.notify(note[:300], severity="information" if ok else "error")
         self._show_mode(self._row(self.current))
