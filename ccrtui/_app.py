@@ -42,6 +42,9 @@ from ._model import (
 
 ASK_EVENTS = 20  # newest events searched for a review_ready session's last message
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
+# Opening a session reads older pages while its events show fewer than FILL_ENTRIES
+# transcript entries: a worker that reconnects often leaves pages of `init` events only
+FILL_ENTRIES, FILL_PAGES = 10, 20
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
 
@@ -343,12 +346,21 @@ class RemoteSessions(App[None]):
             self._show_pending()
             self.query_one("#log", RichLog).clear()
             self._show_info()
-            self.load_events(sid, self.history)
+            self.load_events(sid, self.history, fill=True)
 
     @work(thread=True, exclusive=True, group="events")
-    def load_events(self, sid: str, limit: int) -> None:
+    def load_events(self, sid: str, limit: int, fill: bool = False) -> None:
+        evs: list[Json] = []
+        cursor: str | None = None
         try:
-            evs = _api.list_events(self.http, self.creds(), sid, limit=limit, order="desc")
+            for _ in range(FILL_PAGES if fill else 1):
+                page, cursor = _api.events_page(self.http, self.creds(), sid, limit, "desc",
+                                                cursor)
+                evs += page
+                tools: dict[str, str] = {}
+                shown = sum(len(render_event(e, tools)) for e in sorted(evs, key=seq))
+                if cursor is None or shown >= FILL_ENTRIES:
+                    break
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
             return

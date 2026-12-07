@@ -22,7 +22,8 @@ def parser() -> argparse.ArgumentParser:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--interval", type=float, default=5.0, help="poll period in seconds")
     p.add_argument("--history", type=int, default=100,
-                   help="events loaded when a session is opened")
+                   help="events per page read when a session is opened; older pages "
+                        "follow while fewer than 10 transcript entries show")
     p.add_argument("--credentials", type=Path,
                    help="Claude Code credentials file (default ~/.claude/.credentials.json, "
                         "or $CCREMOTE_CREDENTIALS)")

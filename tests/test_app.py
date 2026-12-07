@@ -365,3 +365,16 @@ async def test_review_ready_session_asking_a_question_sorts_as_blocked() -> None
         assert [r.id for r in app.rows] == [b, a]
         say(a, "**Need from you**\n- Q8.1: go?", "2026-11-11T00:00:00Z")
         await until(pilot, lambda: [r.state for r in app.rows] == ["❓", "❓"])
+
+
+async def test_opening_a_session_reads_past_pages_of_init_events() -> None:
+    server = FakeServer()
+    sid = server.add_session("reconnects")
+    server.worker_send(sid, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "the real work"}]}})
+    for _ in range(250):  # a worker that reconnects sends `init` each time
+        server.worker_send(sid, {"type": "system", "subtype": "init"})
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         history=100)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: "the real work" in log_text(app))
