@@ -10,8 +10,24 @@ uv venv && uv pip install -e '.[dev]'     # pulls ../claude-remote-control edita
 ccremote-tui [--interval 5] [--history 100] [--credentials PATH] [--send-via tmux|api]
 ```
 
-Needs the claude.ai login of Claude Code (`~/.claude/.credentials.json`, with its
-trusted-device token: transcripts, interrupts, answers and archiving require it).
+Needs the claude.ai logins of Claude Code (`.credentials.json`, with its trusted-device
+token: transcripts, interrupts, answers and archiving require it); see Accounts.
+
+## Accounts
+
+An account sees only its own Remote Control sessions, so the TUI lists every account
+Claude Code is logged in as: each config dir (`~/.claude`, or any `~/.claude*` used as
+`CLAUDE_CONFIG_DIR`) holding a `.credentials.json`, with its account in `.claude.json`
+`oauthAccount` (`~/.claude.json` for `~/.claude`). This host's dirs come first (`~/.claude`
+before the others), then the census hosts', over ssh; one account is used through the
+first dir found. Accounts are found again after each census, which may know new hosts.
+`--send-via api` runs no census: only this host's accounts.
+
+A remote account's credentials are read over ssh, kept in memory and read again 5 min
+before their `expiresAt`. The TUI never refreshes a token (that would rotate the refresh
+token and log that Claude Code out): an account whose host runs no Claude Code lets its
+token expire, and the TUI says once that its listing fails. `--credentials PATH` lists
+only that file's account.
 
 ## Screen
 
@@ -22,9 +38,10 @@ trusted-device token: transcripts, interrupts, answers and archiving require it)
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
   🟢 = a Claude Code process is attached, ⚪ = none: stopped,
-  📦 = archived. `age` = since created,
-  `idle` = since its last event.
-- Right, top: the highlighted session's state, context window used and its `post_turn_summary`.
+  📦 = archived. With several accounts, the third column is the session's account (its
+  email's local part). `age` = since created, `idle` = since its last event.
+- Right, top: the highlighted session's state, context window used, account (with several)
+  and its `post_turn_summary`.
 - Right, below: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
   other sessions, ⌨️ prompts typed in the terminal, Claude's text as Markdown,
   🔧 tool calls with ↳ results, ⏳ background tasks. Bash calls show the full command (a heredoc only up to its
@@ -83,17 +100,20 @@ Claude Code may attach the resumed conversation to a new `cse_` session (a new r
 leave the stopped row as it is; its panel keeps how the start went (host, tmux session,
 or why not).
 
-Only where the host's Claude Code is logged in as the account that owns the session (the
-`ownerAccountUuid` of the transcript's line bound to that `cse_` id, against the host's
-`.claude.json` `oauthAccount`). Logged in as another account, the new session would belong
-to it, out of this TUI's sight, so the TUI refuses and says so.
+It runs under the config dir holding the transcript (`CLAUDE_CONFIG_DIR`, unset for
+`~/.claude`): `--resume` finds a transcript only there. And only when that dir is logged
+in as the account that owns the session (the `ownerAccountUuid` of the transcript's line
+bound to that `cse_` id, against the dir's `.claude.json` `oauthAccount`): logged in as
+another account, the resumed conversation would become that account's session. The TUI
+then refuses and names both accounts; the conversation stays where it is until that dir
+is logged in as its owner again.
 
 The API keeps no host or directory for a session. The TUI takes them from the fleet
 census cards while the session runs (host, cwd, transcript file) and keeps them in
 `~/.local/state/ccremote-tui/origins.json`. A session it never saw running is searched
 for on every census host and this one, in parallel (~30 s): the transcript
-`~/.claude/projects/*/*.jsonl` holding `"bridgeSessionId":"cse_…"` gives the local
-id (its file name) and the cwd (its first one). No match on any host: the TUI says so.
+`~/.claude*/projects/*/*.jsonl` holding `"bridgeSessionId":"cse_…"` gives the config dir,
+the local id (its file name) and the cwd (its first one). No match on any host: the TUI says so.
 
 ## Development
 
@@ -104,5 +124,6 @@ ruff check . && mypy ccrtui
 
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
 `ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
+`ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
 `ccrtui/_restart.py` finds where a stopped session ran and starts it there;
 `ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.
