@@ -295,8 +295,8 @@ class RemoteSessions(App[None]):
 
     def copy_to_clipboard(self, text: str) -> None:
         """OSC 52 (Textual's way: reaches a terminal that honours it, through tmux with
-        `set-clipboard on`), and the desktop clipboard when there is one: VTE terminals
-        (Terminator, GNOME Terminal) ignore OSC 52."""
+        `set-clipboard on`), and the desktop clipboard when there is one, which does not
+        depend on the terminal: VTE terminals (GNOME Terminal) ignore OSC 52."""
         super().copy_to_clipboard(text)
         desktop = self.desktop_clipboard(text)
         self.notify(f"📋 copied {len(text)} characters" + ("" if desktop else " (OSC 52 only)"))
