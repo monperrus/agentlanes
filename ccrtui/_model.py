@@ -14,13 +14,18 @@ from typing import Any
 
 Json = dict[str, Any]
 
-# status_bucket → (emoji, sort rank); lower rank = needs you sooner
+# status_bucket → (emoji, sort rank); lower rank = needs you sooner. review_ready is a
+# turn Claude Code's classifier calls "working": the agent ended it waiting on something it
+# started (CI, a wake, a job) and will go on by itself.
 BUCKETS: dict[str, tuple[str, int]] = {
     "blocked": ("❓", 0),
-    "review_ready": ("👀", 1),
-    "in_progress": ("⚙️", 2),
-    "completed": ("✅", 3),
+    "failed": ("❌", 1),
+    "review_ready": ("⏳", 2),
+    "working": ("⚙️", 3),
+    "in_progress": ("⚙️", 3),
+    "completed": ("✅", 4),
 }
+UNKNOWN_BUCKET = ("❔", 9)  # a status_bucket this TUI does not know yet
 
 QUESTION_ID = re.compile(r"\bQ\d+\.\d+\b")  # `Q4.1`, as the end-of-turn "Need from you" asks
 
@@ -68,7 +73,7 @@ class SessionRow:
             return "✋"
         if self.worker_status == "running":
             return "⚙️"
-        return BUCKETS.get(self.bucket, ("·", 9))[0]
+        return BUCKETS.get(self.bucket, UNKNOWN_BUCKET)[0]
 
     @property
     def dot(self) -> str:
@@ -80,7 +85,7 @@ class SessionRow:
     def rank(self) -> int:
         if self.worker_status == "requires_action":
             return -1
-        return BUCKETS.get(self.bucket, ("", 9))[1]
+        return BUCKETS.get(self.bucket, UNKNOWN_BUCKET)[1]
 
 
 def session_row(d: Json) -> SessionRow:

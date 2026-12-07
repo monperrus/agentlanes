@@ -63,7 +63,7 @@ def test_asking_review_ready_session_sorts_as_blocked() -> None:
            sess("wait", status_bucket="review_ready", last_event_at="2026-11-09T00:00:00Z"),
            sess("ask", status_bucket="review_ready", last_event_at="2026-11-01T00:00:00Z")]
     rows = select_sessions(raw, asking={"ask", "done"})
-    assert [(r.id, r.state) for r in rows] == [("ask", "❓"), ("wait", "👀"), ("done", "✅")]
+    assert [(r.id, r.state) for r in rows] == [("ask", "❓"), ("wait", "⏳"), ("done", "✅")]
 
 
 def test_age() -> None:
@@ -193,3 +193,13 @@ def test_allow_deny_and_question_answers() -> None:
     assert qa.is_question and qa.describe() == "Which?"
     assert allow(qa, {"Which?": "B"})["updatedInput"] == {
         "questions": [q], "answers": {"Which?": "B"}, "annotations": {}}
+
+
+def test_every_bucket_has_an_emoji_and_failed_sorts_after_blocked() -> None:
+    raw = [sess(b, status_bucket=b, last_event_at=f"2026-11-0{i}T00:00:00Z")
+           for i, b in enumerate(["completed", "working", "review_ready", "failed", "blocked",
+                                  "something_new", ""], 1)]
+    rows = select_sessions(raw)
+    assert [(r.id, r.state) for r in rows] == [
+        ("blocked", "❓"), ("failed", "❌"), ("review_ready", "⏳"), ("working", "⚙️"),
+        ("completed", "✅"), ("", "❔"), ("something_new", "❔")]

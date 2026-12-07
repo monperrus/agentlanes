@@ -16,9 +16,10 @@ trusted-device token: transcripts, sending and archiving require it).
 ## Screen
 
 - Left: Remote Control sessions, the ones waiting for you first (✋ permission, ❓ blocked,
-  👀 review ready, ⚙️ running, ✅ done), then most recent. The state comes from Claude
+  ❌ failed, ⏳ waiting on something it started (CI, a wake, a job), ⚙️ running, ✅ done,
+  ❔ a state this TUI does not know), then most recent. The state comes from Claude
   Code's end-of-turn classifier, which files a turn that asks you something but also says
-  it will re-check on its own as review ready: a 👀 session whose last message has a
+  it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
   🟢 = a Claude Code process is attached, ⚪ = none (messages queue until one attaches),
   📦 = archived. `age` = since created,

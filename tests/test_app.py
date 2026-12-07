@@ -359,7 +359,7 @@ async def test_review_ready_session_asking_a_question_sorts_as_blocked() -> None
     say(b, "Wake set.\n\n**Need from you**\n- Q7.1: merge?", "2026-11-01T00:00:00Z")
     app = make(server)
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(b, "❓"), (a, "👀")])
+        await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(b, "❓"), (a, "⏳")])
         say(a, "Q8.1 in the text but no new event time", "2026-11-10T00:00:00Z")
         await asyncio.sleep(0.6)  # three polls: a's last message is not read again
         assert [r.id for r in app.rows] == [b, a]
