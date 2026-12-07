@@ -378,3 +378,40 @@ async def test_opening_a_session_reads_past_pages_of_init_events() -> None:
                          history=100)
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: "the real work" in log_text(app))
+
+
+async def test_messages_go_to_the_tmux_pane_not_the_api() -> None:
+    from ccrtui._tmux import Pane
+    server = FakeServer()
+    s = server.add_session("alpha")
+    typed: list[tuple[Pane, str]] = []
+    pane = Pane("cedar", "%3")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         panes=lambda: {s: pane}, typer=lambda p, t: typed.append((p, t)))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await pilot.press("m", *"go on", "enter")
+        await until(pilot, lambda: typed == [(pane, "go on")])
+        assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
+
+
+async def test_session_without_pane_is_not_sent_and_text_comes_back() -> None:
+    server = FakeServer()
+    s = server.add_session("alpha")
+    calls: list[int] = []
+
+    def no_panes() -> dict[str, object]:
+        calls.append(1)
+        return {}
+
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         panes=no_panes,  # type: ignore[arg-type]
+                         typer=lambda p, t: (_ for _ in ()).throw(AssertionError("typed")))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and len(calls) == 1)
+        await pilot.press("m", *"hello", "enter")
+        box = app.query_one("#msg", MessageBox)
+        await until(pilot, lambda: box.text == "hello")
+        assert len(calls) == 2, "an unknown session triggers a new census before giving up"
+        assert any("no tmux pane" in str(n.message) for n in app._notifications)
+        assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]

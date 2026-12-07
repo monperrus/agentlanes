@@ -1,8 +1,10 @@
-"""Textual app: session list on top, transcript of the highlighted session below,
-an input line to talk to it. Network calls run in worker threads."""
+"""Textual app: session list on the left, transcript of the highlighted session on the
+right, an input box to talk to it (typed into its tmux pane, or over the API). Network
+calls and tmux typing run in worker threads."""
 
 from __future__ import annotations
 
+import subprocess
 import webbrowser
 from collections.abc import Callable
 from typing import Any, ClassVar
@@ -23,6 +25,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
+from . import _tmux
 from ._model import (
     Entry,
     Json,
@@ -45,6 +48,7 @@ POLL_EVENTS = 50  # newest events fetched per poll of the open session
 # Opening a session reads older pages while its events show fewer than FILL_ENTRIES
 # transcript entries: a worker that reconnects often leaves pages of `init` events only
 FILL_ENTRIES, FILL_PAGES = 10, 20
+PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
 
@@ -212,8 +216,14 @@ class RemoteSessions(App[None]):
     ]
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
-                 history: int = 100, platform: str = "web_claude_ai") -> None:
+                 history: int = 100, platform: str = "web_claude_ai",
+                 panes: Callable[[], dict[str, _tmux.Pane]] | None = None,
+                 typer: Callable[[_tmux.Pane, str], None] = _tmux.type_into) -> None:
         super().__init__()
+        # Messages you type go into the session's tmux pane when *panes* is given (it maps
+        # cse_ ids to panes, e.g. `_tmux.census`), else over the API on the phone's lane.
+        self.find_panes, self.typer = panes, typer
+        self.panes: dict[str, _tmux.Pane] = {}
         self.platform = platform  # anthropic-client-platform: Claude Code takes us for a person
         self.http, self.creds = http, creds
         self.interval, self.history = interval, history
@@ -243,6 +253,9 @@ class RemoteSessions(App[None]):
         t.add_columns("", "", "title", "age", "idle")
         self.action_refresh()
         self.set_interval(self.interval, self.poll)
+        if self.find_panes is not None:
+            self.refresh_panes()
+            self.set_interval(PANES_EVERY, self.refresh_panes)
 
     # --- data ----------------------------------------------------------------
 
@@ -413,8 +426,22 @@ class RemoteSessions(App[None]):
         ev.box.clear()
         self.send(self.current, text)
 
+    @work(thread=True, exclusive=True, group="panes")
+    def refresh_panes(self) -> None:
+        self._load_panes()
+
+    def _load_panes(self) -> None:
+        assert self.find_panes is not None
+        try:
+            self.panes = self.find_panes()
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            self._later(self._fail, err)
+
     @work(thread=True, group="send")
     def send(self, sid: str, text: str) -> None:
+        if self.find_panes is not None:
+            self._type(sid, text)
+            return
         try:
             _api.send_user_message(self.http, self.creds(), sid, text,
                                    client_platform=self.platform)
@@ -422,6 +449,30 @@ class RemoteSessions(App[None]):
             self._later(self._fail, err)
             return
         self._later(self.load_events, sid, POLL_EVENTS)
+
+    def _type(self, sid: str, text: str) -> None:
+        """Type *text* into *sid*'s tmux pane; never falls back to the API. A session the
+        last census did not map triggers a new one before giving up."""
+        if sid not in self.panes:
+            self._load_panes()
+        pane = self.panes.get(sid)
+        if pane is None:
+            self._later(self._unsent, text, "no tmux pane known for this session")
+            return
+        try:
+            self.typer(pane, text)
+        except (OSError, subprocess.SubprocessError) as err:
+            detail = getattr(err, "stderr", None) or str(err)
+            self._later(self._unsent, text, f"tmux {pane}: {detail.strip()}")
+            return
+        self._later(self.load_events, sid, POLL_EVENTS)
+
+    def _unsent(self, text: str, why: str) -> None:
+        """Not sent: say why and give the text back to the box, unless you typed anew."""
+        self.notify(f"❌ not sent: {why}"[:300], severity="error")
+        box = self.query_one("#msg", MessageBox)
+        if not box.text:
+            box.load_text(text)
 
     @work(thread=True, group="send")
     def action_interrupt(self) -> None:

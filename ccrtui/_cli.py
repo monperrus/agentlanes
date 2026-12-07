@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 from ccremote import _api, from_file
 
+from . import _tmux
 from ._app import RemoteSessions
 
 
@@ -30,6 +31,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--platform", default="web_claude_ai", choices=_api.HUMAN_PLATFORMS,
                    help="client platform announced when sending; Claude Code treats the "
                         "text as typed by you in that app (default web_claude_ai)")
+    p.add_argument("--send-via", choices=("tmux", "api"), default="tmux",
+                   help="tmux (default): type your messages into the tmux pane running the "
+                        "session, found by the fleet census (~/bin/agents.py), over ssh; "
+                        "api: post them on the phone's lane")
     return p
 
 
@@ -42,7 +47,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ no claude.ai login usable: {err!r}", file=sys.stderr)
         return 1
     with httpx.Client(timeout=20) as http:
-        RemoteSessions(http, creds, a.interval, a.history, a.platform).run()
+        panes = _tmux.census if a.send_via == "tmux" else None
+        RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes).run()
     return 0
 
 

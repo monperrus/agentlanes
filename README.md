@@ -7,11 +7,11 @@ messages, interrupt, rename, archive. Built on
 
 ```
 uv venv && uv pip install -e '.[dev]'     # pulls ../claude-remote-control editable
-ccremote-tui [--interval 5] [--history 100] [--credentials PATH]
+ccremote-tui [--interval 5] [--history 100] [--credentials PATH] [--send-via tmux|api]
 ```
 
 Needs the claude.ai login of Claude Code (`~/.claude/.credentials.json`, with its
-trusted-device token: transcripts, sending and archiving require it).
+trusted-device token: transcripts, interrupts, answers and archiving require it).
 
 ## Screen
 
@@ -48,8 +48,20 @@ that Claude gets. For an `AskUserQuestion` (❓) `y` opens the question: type an
 number (`1,3` when several are allowed) or your own answer. A prompt answered elsewhere
 (terminal, phone) disappears on the next poll.
 
-Messages, interrupts and answers are sent with `anthropic-client-platform: web_claude_ai`
-(`--platform` to change). Without it Claude Code takes them as coming from another Claude
+## Sending messages
+
+The messages you type go into the tmux pane that runs the session's Claude Code, as
+if typed in its terminal (⌨️ in the transcript): pasted as one bracketed paste, then
+Enter, over `ssh <host>` when the pane is on another machine. The session → pane map comes
+from the fleet census (`~/bin/agents.py list --scope operator --json`: a card with both a
+`claude-remote-control://session_…` and a `tmux://host/…?pane=…` interface), run at start,
+every 5 min, and again before giving up on a session it did not map. A session with no
+known pane gets nothing: the TUI says so and gives your text back to the box.
+`--send-via api` posts messages on the phone's lane instead.
+
+Interrupts and permission answers always go over the API, with
+`anthropic-client-platform: web_claude_ai` (`--platform` to change; also used by
+`--send-via api`). Without it Claude Code takes them as coming from another Claude
 session, not from you.
 
 ## Development
@@ -60,4 +72,5 @@ ruff check . && mypy ccrtui
 ```
 
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
+`ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
 `ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.
