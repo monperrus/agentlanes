@@ -60,7 +60,8 @@ machine. Not pasted: Claude Code shows a paste as `[Pasted text]` and sends it w
 `<pasted_content>`. The session → pane map comes
 from the fleet census (`~/bin/agents.py list --scope operator --json`: a card with both a
 `claude-remote-control://session_…` and a `tmux://host/…?pane=…` interface), run at start,
-every 5 min, and again before giving up on a session it did not map. A session with no
+every 5 min, and again before giving up on a session it did not map (a census with
+errors, exit 3, still counts: its cards are good). A session with no
 known pane gets nothing: the TUI says so and gives your text back to the box.
 `--send-via api` posts messages on the phone's lane instead.
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from ccrtui._tmux import CHUNK, Pane, census, pane_of, panes_from_cards, type_argv
 
 
@@ -91,3 +93,18 @@ def test_census_reads_the_json_cards() -> None:
     cmd = ["python3", "-c", ("import json; print(json.dumps([{'supportedInterfaces': ["
            "{'url': 'claude-remote-control://session_Z'}, {'url': 'tmux://h/t?pane=%257'}]}]))")]
     assert census(cmd) == {"cse_Z": Pane("h", "%7")}
+
+
+CARDS = ("{'agents': [{'supportedInterfaces': [{'url': 'claude-remote-control://session_Z'}, "
+         "{'url': 'tmux://h/t?pane=%257'}]}], 'errors': ['no channel: x']}")
+
+
+def test_census_with_errors_exit_3_still_gives_its_cards() -> None:
+    cmd = ["python3", "-c", f"import json, sys; print(json.dumps({CARDS})); sys.exit(3)"]
+    assert census(cmd) == {"cse_Z": Pane("h", "%7")}
+
+
+def test_census_that_failed_raises() -> None:
+    cmd = ["python3", "-c", f"import json, sys; print(json.dumps({CARDS})); sys.exit(1)"]
+    with pytest.raises(subprocess.CalledProcessError):
+        census(cmd)

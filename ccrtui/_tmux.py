@@ -20,7 +20,8 @@ from urllib.parse import parse_qs, urlsplit
 
 AGENTS = [str(Path.home() / "bin" / "agents.py"), "list", "--scope", "operator", "--json"]
 RC_SCHEME = "claude-remote-control://session_"
-CHUNK = 100  # characters per burst of keys; a 4000-character burst reads as a paste
+PARTIAL = 3  # agents.py exit status when some cards had errors; the JSON is complete
+CHUNK = 100 # characters per burst of keys; a 4000-character burst reads as a paste
 
 
 @dataclass(frozen=True)
@@ -57,11 +58,19 @@ def panes_from_cards(cards: list[dict[str, Any]]) -> dict[str, Pane]:
     return out
 
 
+def cards(cmd: list[str] = AGENTS, timeout: float = 180) -> list[dict[str, Any]]:
+    """The fleet census's agent cards; raises OSError / CalledProcessError / ValueError.
+    Exit 3 is a census with errors (a host down, a card without channel): its cards are good."""
+    r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
+    if r.returncode not in (0, PARTIAL):
+        raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout, r.stderr)
+    data = json.loads(r.stdout)
+    return data if isinstance(data, list) else data.get("agents", [])
+
+
 def census(cmd: list[str] = AGENTS, timeout: float = 180) -> dict[str, Pane]:
     """Run the fleet census; raises OSError / CalledProcessError / ValueError on failure."""
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=timeout).stdout
-    data = json.loads(out)
-    return panes_from_cards(data if isinstance(data, list) else data.get("agents", []))
+    return panes_from_cards(cards(cmd, timeout))
 
 
 def type_argv(pane: Pane, text: str, here: str) -> list[str]:
