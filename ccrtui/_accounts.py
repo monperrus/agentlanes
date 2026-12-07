@@ -1,0 +1,119 @@
+"""The claude.ai accounts Claude Code is logged in as across the fleet, with credentials.
+
+An account sees only its own Remote Control sessions, so the TUI lists each one's. A Claude
+Code config dir (`~/.claude`, or any `~/.claude*` used as CLAUDE_CONFIG_DIR) holds one
+login: `.credentials.json` (OAuth and trusted-device tokens) and, for its account,
+`.claude.json` (`~/.claude.json` for `~/.claude`) `oauthAccount`. An account logged in on
+this host is read from its file; one logged in only on another host is read from there
+over ssh, on demand. Tokens are never refreshed here: that rotates the refresh token and
+logs that Claude Code out. A host whose Claude Code does not run lets its token expire.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ccremote import Credentials, CredentialsSource, from_file
+
+from ._restart import Run, on_host
+
+# Prints a JSON list: one {dir, account, email, org} per config dir holding a login.
+_SCAN_PY = """
+import glob, json, os
+home = os.path.expanduser("~")
+out = []
+dirs = sorted(d.rstrip("/") for d in glob.glob(home + "/.claude*/"))
+for d in sorted(dirs, key=lambda d: d != home + "/.claude"):  # the default dir first
+    if not os.path.isfile(d + "/.credentials.json"):
+        continue
+    cfg = home + "/.claude.json" if d == home + "/.claude" else d + "/.claude.json"
+    try:
+        a = json.load(open(cfg)).get("oauthAccount") or {}
+    except (OSError, ValueError, AttributeError):
+        a = {}
+    if a.get("accountUuid"):
+        out.append({"dir": d, "account": a["accountUuid"], "email": a.get("emailAddress") or "",
+                    "org": a.get("organizationUuid") or ""})
+print(json.dumps(out))
+"""
+SCAN = shlex.join(["python3", "-c", _SCAN_PY])
+EARLY = 300  # seconds before expiresAt that a remote token is read again
+STALE = 60  # seconds an already expired remote token is kept: its host is not refreshing it
+
+
+@dataclass(frozen=True)
+class Account:
+    uuid: str
+    label: str  # short, for the session list: the email's local part
+    host: str
+    dir: str  # the config dir on *host*
+    creds: CredentialsSource = field(compare=False, repr=False)
+
+    @property
+    def where(self) -> str:
+        return f"{self.host}:{self.dir}"
+
+
+def label_of(email: str, uuid: str) -> str:
+    return (email.split("@")[0] or uuid)[:8]
+
+
+class RemoteCredentials:
+    """A credentials file on another host, read over ssh when the copy in memory nears
+    its `expiresAt`. Thread-safe: the app calls it from worker threads."""
+
+    def __init__(self, host: str, path: str, run: Run, here: str,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.host, self.path, self.run, self.here, self.clock = host, path, run, here, clock
+        self.lock = threading.Lock()
+        self.cached: Credentials | None = None
+        self.until = 0.0
+
+    def __call__(self) -> Credentials:
+        with self.lock:
+            now = self.clock()
+            if self.cached is None or now >= self.until:
+                data = json.loads(self.run(on_host(self.host, f"cat {shlex.quote(self.path)}",
+                                                   self.here)))
+                oauth = data["claudeAiOauth"]
+                self.cached = Credentials(oauth["accessToken"], data.get("trustedDeviceToken"))
+                expires = float(oauth.get("expiresAt") or 0) / 1000
+                self.until = expires - EARLY if expires - EARLY > now else now + STALE
+            return self.cached
+
+
+def scan(host: str, run: Run, here: str) -> list[dict[str, Any]]:
+    """The logins in *host*'s config dirs; [] when it does not answer."""
+    try:
+        out = json.loads(run(on_host(host, SCAN, here)) or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return [d for d in out if isinstance(d, dict) and d.get("account") and d.get("dir")]
+
+
+def discover(hosts: Iterable[str], run: Run, here: str) -> list[Account]:
+    """One Account per account uuid: this host's first dir holding it (read from its file),
+    else the first other host's (read over ssh). This host's accounts come first."""
+    others = sorted(set(hosts) - {here})
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        found = list(pool.map(lambda h: (h, scan(h, run, here)), [here, *others]))
+    accounts: dict[str, Account] = {}
+    for host, logins in found:
+        for d in logins:
+            if d["account"] in accounts:
+                continue
+            path = d["dir"] + "/.credentials.json"
+            creds: CredentialsSource = (from_file(Path(path)) if host == here
+                                        else RemoteCredentials(host, path, run, here))
+            accounts[d["account"]] = Account(d["account"], label_of(d["email"], d["account"]),
+                                             host, d["dir"], creds)
+    return list(accounts.values())
