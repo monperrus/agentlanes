@@ -345,3 +345,23 @@ async def test_poll_landing_right_after_a_cursor_move_keeps_it() -> None:
         app._show_rows(list(app.rows))  # a poll lands in between
         await until(pilot, lambda: app.current == b)
         assert table.cursor_row == 1
+
+
+async def test_review_ready_session_asking_a_question_sorts_as_blocked() -> None:
+    server = FakeServer()
+    def say(sid: str, text: str, at: str) -> None:
+        server.worker_send(sid, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": text}]}})
+        server.sessions[sid].extra["last_event_at"] = at
+    a = server.add_session("a", status_bucket="review_ready")
+    b = server.add_session("b", status_bucket="review_ready")
+    say(a, "CI running. **Need from you**\n- None", "2026-11-10T00:00:00Z")
+    say(b, "Wake set.\n\n**Need from you**\n- Q7.1: merge?", "2026-11-01T00:00:00Z")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(b, "❓"), (a, "👀")])
+        say(a, "Q8.1 in the text but no new event time", "2026-11-10T00:00:00Z")
+        await asyncio.sleep(0.6)  # three polls: a's last message is not read again
+        assert [r.id for r in app.rows] == [b, a]
+        say(a, "**Need from you**\n- Q8.1: go?", "2026-11-11T00:00:00Z")
+        await until(pilot, lambda: [r.state for r in app.rows] == ["❓", "❓"])

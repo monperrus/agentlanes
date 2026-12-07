@@ -25,18 +25,22 @@ from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, Te
 
 from ._model import (
     Entry,
+    Json,
     Permission,
     SessionRow,
     age,
     allow,
     answer_for,
+    asks_you,
     deny,
+    last_assistant_text,
     render_event,
     select_sessions,
     seq,
     track_permission,
 )
 
+ASK_EVENTS = 20  # newest events searched for a review_ready session's last message
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
@@ -216,6 +220,7 @@ class RemoteSessions(App[None]):
         self.last_seq = 0
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
         self.tools: dict[str, str] = {}  # tool_use id → tool name, in `current`'s transcript
+        self.asks: dict[str, tuple[str, bool]] = {}  # review_ready id → (last_event_at, asks_you)
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -263,7 +268,28 @@ class RemoteSessions(App[None]):
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
             return
-        self._later(self._show_rows, select_sessions(raw, self.show_archived))
+        self._later(self._show_rows, select_sessions(raw, self.show_archived, self._asking(raw)))
+
+    def _asking(self, raw: list[Json]) -> set[str]:
+        """Ids of the review_ready sessions that ask you something (`asks_you`). Reads a
+        session's last message only when it has new events since the previous poll."""
+        out = set()
+        for d in raw:
+            if d.get("status_bucket") != "review_ready" or d.get("status") == "archived":
+                continue
+            sid, at = d["id"], d.get("last_event_at") or ""
+            if self.asks.get(sid, ("", False))[0] != at or not at:
+                pts = (d.get("external_metadata") or {}).get("post_turn_summary") or {}
+                try:
+                    evs = _api.list_events(self.http, self.creds(), sid, limit=ASK_EVENTS,
+                                           order="desc")
+                except (ApiError, httpx.HTTPError):
+                    continue  # retried next poll
+                self.asks[sid] = (at, asks_you(last_assistant_text(evs), pts.get("needs_action"),
+                                               d.get("status_line")))
+            if self.asks[sid][1]:
+                out.add(sid)
+        return out
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
         t = self.query_one("#sessions", DataTable)

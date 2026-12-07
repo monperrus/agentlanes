@@ -3,7 +3,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
-from ccrtui._model import Entry, age, render_event, select_sessions
+from ccrtui._model import (
+    Entry,
+    age,
+    asks_you,
+    last_assistant_text,
+    render_event,
+    select_sessions,
+)
 
 
 def sess(sid: str, **kw: object) -> dict[str, object]:
@@ -28,6 +35,35 @@ def test_select_puts_waiting_sessions_first_and_hides_others() -> None:
     assert rows[1].summary == "Q1.1 pick" and rows[1].context_pct == 25
     assert rows[2].created_at == "2026-11-01T10:00:00Z" and rows[0].created_at == ""
     assert [r.id for r in select_sessions(raw, show_archived=True)] == ["old"]
+
+
+def test_asks_you() -> None:
+    assert asks_you("done.\n\n**Need from you:**\n- Q34.1: investigate?")
+    assert not asks_you("**Need from you**\n- None. Next is step 1.")
+    assert not asks_you("**Answers**\n- Q3.1: yes\n\n**Need from you**\n- None")
+    assert not asks_you("see FAQ1.2, Q3, Q4.x")
+    assert asks_you("", None, "answer Q4.1, next check 04:00")
+    assert not asks_you("", None, "")
+
+
+def test_last_assistant_text_is_the_newest_with_text() -> None:
+    def ev(n: int, typ: str, *blocks: dict[str, str]) -> dict[str, object]:
+        return {"sequence_num": n, "payload": {"type": typ, "message": {"content": list(blocks)}}}
+    text = {"type": "text", "text": ""}
+    evs = [ev(3, "assistant", {"type": "tool_use", "name": "Bash"}),
+           ev(1, "assistant", {**text, "text": "old"}),
+           ev(2, "assistant", {**text, "text": "new"}, {**text, "text": "Q1.1"}),
+           ev(4, "user", {**text, "text": "mine"})]
+    assert last_assistant_text(evs) == "new\nQ1.1"
+    assert last_assistant_text([]) == ""
+
+
+def test_asking_review_ready_session_sorts_as_blocked() -> None:
+    raw = [sess("done", status_bucket="completed", last_event_at="2026-11-10T00:00:00Z"),
+           sess("wait", status_bucket="review_ready", last_event_at="2026-11-09T00:00:00Z"),
+           sess("ask", status_bucket="review_ready", last_event_at="2026-11-01T00:00:00Z")]
+    rows = select_sessions(raw, asking={"ask", "done"})
+    assert [(r.id, r.state) for r in rows] == [("ask", "❓"), ("wait", "👀"), ("done", "✅")]
 
 
 def test_age() -> None:
