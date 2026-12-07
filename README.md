@@ -51,8 +51,10 @@ number (`1,3` when several are allowed) or your own answer. A prompt answered el
 ## Sending messages
 
 The messages you type go into the tmux pane that runs the session's Claude Code, as
-if typed in its terminal (⌨️ in the transcript): pasted as one bracketed paste, then
-Enter, over `ssh <host>` when the pane is on another machine. The session → pane map comes
+if typed in its terminal (⌨️ in the transcript): typed as keystrokes, 100 characters per
+burst, Ctrl+J between lines, then Enter, over `ssh <host>` when the pane is on another
+machine. Not pasted: Claude Code shows a paste as `[Pasted text]` and sends it wrapped in
+`<pasted_content>`. The session → pane map comes
 from the fleet census (`~/bin/agents.py list --scope operator --json`: a card with both a
 `claude-remote-control://session_…` and a `tmux://host/…?pane=…` interface), run at start,
 every 5 min, and again before giving up on a session it did not map. A session with no

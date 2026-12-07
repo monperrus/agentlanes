@@ -3,14 +3,13 @@
 The fleet census (`agents.py list --scope operator --json`) publishes one A2A card per
 agent; a Remote Control agent's card lists both `claude-remote-control://session_<id>`
 and `tmux://<host>/<target>?pane=%N&socket=<path>`. That pair maps a `cse_<id>` session
-to its pane. The text is pasted as one bracketed paste, then Enter, over ssh unless the
-pane is on this host: Claude Code takes it as typed in its terminal.
+to its pane. The text is typed as keystrokes, then Enter, over ssh unless the pane is on
+this host: Claude Code takes it as typed in its terminal, not as a paste.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import socket
 import subprocess
@@ -21,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 AGENTS = [str(Path.home() / "bin" / "agents.py"), "list", "--scope", "operator", "--json"]
 RC_SCHEME = "claude-remote-control://session_"
+CHUNK = 100  # characters per burst of keys; a 4000-character burst reads as a paste
 
 
 @dataclass(frozen=True)
@@ -64,16 +64,22 @@ def census(cmd: list[str] = AGENTS, timeout: float = 180) -> dict[str, Pane]:
     return panes_from_cards(data if isinstance(data, list) else data.get("agents", []))
 
 
-def type_argv(pane: Pane, here: str) -> list[str]:
-    """Command that reads the text on stdin and types it into *pane*, then Enter."""
+def type_argv(pane: Pane, text: str, here: str) -> list[str]:
+    """Command that types *text* into *pane* as keystrokes, then Enter.
+
+    Not a paste: Claude Code turns a pasted block (bracketed or not, or one big burst of
+    keys) into a `[Pasted text]` placeholder, submitted wrapped in <pasted_content>. So
+    each line goes as literal keys in CHUNK-sized bursts, one tmux call each, with Ctrl+J
+    (Claude Code's new line) between lines."""
     t = ["tmux", *(["-S", pane.socket] if pane.socket else [])]
-    buf = f"ccrtui-{os.getpid()}"
-    script = " && ".join(shlex.join(c) for c in (
-        [*t, "load-buffer", "-b", buf, "-"],
-        [*t, "paste-buffer", "-p", "-d", "-b", buf, "-t", pane.pane],
-        ["sleep", "0.3"],  # else Enter can land inside the paste
-        [*t, "send-keys", "-t", pane.pane, "Enter"],
-    ))
+    keys: list[list[str]] = []
+    for i, line in enumerate(text.replace("\r", "").split("\n")):
+        if i:
+            keys.append([*t, "send-keys", "-t", pane.pane, "C-j"])
+        keys += [[*t, "send-keys", "-t", pane.pane, "-l", "--", line[j:j + CHUNK]]
+                 for j in range(0, len(line), CHUNK)]
+    keys += [["sleep", "0.3"], [*t, "send-keys", "-t", pane.pane, "Enter"]]
+    script = " && ".join(shlex.join(c) for c in keys)
     if pane.host == here:
         return ["sh", "-c", script]
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", pane.host, script]
@@ -81,5 +87,5 @@ def type_argv(pane: Pane, here: str) -> list[str]:
 
 def type_into(pane: Pane, text: str) -> None:
     """Raises OSError / CalledProcessError / TimeoutExpired when the text did not get there."""
-    subprocess.run(type_argv(pane, socket.gethostname()), input=text, text=True,
-                   capture_output=True, check=True, timeout=30)
+    subprocess.run(type_argv(pane, text, socket.gethostname()), stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, check=True, timeout=120)

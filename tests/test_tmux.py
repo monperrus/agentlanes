@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
-from ccrtui._tmux import Pane, census, pane_of, panes_from_cards, type_argv
+from ccrtui._tmux import CHUNK, Pane, census, pane_of, panes_from_cards, type_argv
 
 
 def card(*urls: str) -> dict[str, object]:
@@ -32,36 +33,56 @@ def test_cards_map_cse_ids_to_panes_only_when_both_interfaces_exist() -> None:
 
 def test_type_argv_ssh_for_other_hosts_sh_for_this_one() -> None:
     p = Pane("cedar", "%3", "/tmp/tmux-1002/default")
-    remote = type_argv(p, "ash")
+    remote = type_argv(p, "hi", "ash")
     assert remote[0] == "ssh" and remote[-2] == "cedar"
     script = remote[-1]
-    assert "tmux -S /tmp/tmux-1002/default load-buffer" in script
-    assert "paste-buffer -p -d" in script and "-t %3" in script
+    assert "tmux -S /tmp/tmux-1002/default send-keys -t %3 -l -- hi" in script
     assert script.endswith("send-keys -t %3 Enter")
-    assert type_argv(p, "cedar")[:2] == ["sh", "-c"]
-    assert "-S" not in type_argv(Pane("h", "%1"), "h")[2], "default socket"
+    assert type_argv(p, "hi", "cedar")[:2] == ["sh", "-c"]
+    assert "-S" not in type_argv(Pane("h", "%1"), "hi", "h")[2], "default socket"
 
 
-def test_type_argv_really_types_into_a_tmux_pane(tmp_path: object) -> None:
-    """Against a real, private tmux server: the text and Enter reach the pane."""
+def test_type_argv_types_keys_never_pastes() -> None:
+    """A paste becomes `[Pasted text]`, sent wrapped in <pasted_content>: lines are typed
+    in CHUNK-sized bursts, Ctrl+J between them, Enter only at the end."""
+    script = type_argv(Pane("h", "%1"), "a\r\n" + "x" * (CHUNK * 2 + 1) + "\n\nb", "h")[2]
+    assert "paste-buffer" not in script and "load-buffer" not in script
+    assert script.count("-l -- ") == 5, "a, three chunks of x, b; the empty line types nothing"
+    assert script.count("C-j") == 3 and script.count("Enter") == 1
+    assert "x" * (CHUNK + 1) not in script
+
+
+def _private_tmux(tmp_path: object, cmd: str) -> tuple[list[str], str]:
     import shutil
     import time
 
     import pytest
     if not shutil.which("tmux"):
         pytest.skip("no tmux")
-    sock = f"{tmp_path}/s"
-    t = ["tmux", "-S", sock]
-    subprocess.run([*t, "new-session", "-d", "-x", "80", "-y", "10", "cat"], check=True)
+    t = ["tmux", "-S", f"{tmp_path}/s"]
+    subprocess.run([*t, "new-session", "-d", "-x", "80", "-y", "20", cmd], check=True)
+    pane = subprocess.run([*t, "display", "-p", "#{pane_id}"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    time.sleep(0.3)  # else keys typed before `stty raw` are cooked by the tty
+    return t, pane
+
+
+def test_type_argv_really_types_into_a_tmux_pane(tmp_path: object) -> None:
+    """Against a real, private tmux server whose pane records raw bytes: every character,
+    Ctrl+J (LF) between lines, then Enter (CR) reach the pane."""
+    import time
+    want = "it's $HOME \"x\" -l\n" + "y" * (CHUNK + 5) + "\r"
+    out = f"{tmp_path}/got"
+    t, pane = _private_tmux(tmp_path, f"stty raw -echo -icrnl; dd bs=1 count={len(want)} of={out}")
     try:
-        pane = subprocess.run([*t, "display", "-p", "#{pane_id}"], capture_output=True,
-                              text=True, check=True).stdout.strip()
-        subprocess.run(type_argv(Pane("here", pane, sock), "here"), input="it's $HOME \"x\"",
-                       text=True, check=True)
-        time.sleep(0.3)
-        shown = subprocess.run([*t, "capture-pane", "-p", "-t", pane], capture_output=True,
-                               text=True, check=True).stdout
-        assert shown.count("it's $HOME \"x\"") == 2, "typed, Enter, echoed back by cat"
+        text = want[:-1]
+        subprocess.run(type_argv(Pane("here", pane, f"{tmp_path}/s"), text, "here"), check=True)
+        for _ in range(40):
+            time.sleep(0.05)
+            got = Path(out).read_bytes().decode() if Path(out).exists() else ""
+            if len(got) == len(want):
+                break
+        assert got == want
     finally:
         subprocess.run([*t, "kill-server"], check=False)
 
