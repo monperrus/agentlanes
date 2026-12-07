@@ -37,8 +37,10 @@ trusted-device token: transcripts, interrupts, answers and archiving require it)
 `e` rename · `x` archive (or restore in the archived view) · `a` toggle archived view ·
 `o` open on claude.ai · `r` refresh · `q` quit
 
-Copy: drag the mouse over the transcript, `Ctrl+C` copies the selection (OSC 52: under tmux
-needs `set -s set-clipboard on`).
+Copy: drag the mouse over the transcript, `Ctrl+C` copies the selection and says
+`📋 copied N characters`. It goes to the desktop clipboard (wl-copy, xclip or xsel, when
+`$WAYLAND_DISPLAY` or `$DISPLAY` is set) and as OSC 52 to the terminal, for a TUI run over
+ssh (under tmux needs `set -s set-clipboard on`; VTE terminals such as Terminator ignore it).
 
 ## Permission prompts and questions
 

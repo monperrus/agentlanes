@@ -4,6 +4,7 @@ calls and tmux typing run in worker threads."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import webbrowser
 from collections.abc import Callable
@@ -50,6 +51,24 @@ POLL_EVENTS = 50  # newest events fetched per poll of the open session
 FILL_ENTRIES, FILL_PAGES = 10, 20
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
+
+
+def desktop_clipboard(text: str) -> bool:
+    """Put *text* on the desktop clipboard (wl-copy, xclip or xsel); False when there is no
+    display or no tool took it."""
+    tools = []
+    if os.environ.get("WAYLAND_DISPLAY"):
+        tools.append(["wl-copy"])
+    if os.environ.get("DISPLAY"):
+        tools += [["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+    for argv in tools:
+        try:  # the tool forks to serve the selection: no pipe may stay open, or run() waits
+            subprocess.run(argv, input=text.encode(), stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=True, timeout=5)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
 
 
 def render_entry(e: Entry) -> RenderableType:
@@ -223,6 +242,7 @@ class RemoteSessions(App[None]):
         # Messages you type go into the session's tmux pane when *panes* is given (it maps
         # cse_ ids to panes, e.g. `_tmux.census`), else over the API on the phone's lane.
         self.find_panes, self.typer = panes, typer
+        self.desktop_clipboard: Callable[[str], bool] = desktop_clipboard
         self.panes: dict[str, _tmux.Pane] = {}
         self.platform = platform  # anthropic-client-platform: Claude Code takes us for a person
         self.http, self.creds = http, creds
@@ -272,6 +292,14 @@ class RemoteSessions(App[None]):
         except RuntimeError:  # app no longer running
             pass
 
+
+    def copy_to_clipboard(self, text: str) -> None:
+        """OSC 52 (Textual's way: reaches a terminal that honours it, through tmux with
+        `set-clipboard on`), and the desktop clipboard when there is one: VTE terminals
+        (Terminator, GNOME Terminal) ignore OSC 52."""
+        super().copy_to_clipboard(text)
+        desktop = self.desktop_clipboard(text)
+        self.notify(f"📋 copied {len(text)} characters" + ("" if desktop else " (OSC 52 only)"))
 
     def _fail(self, err: Exception) -> None:
         msg = f"{err.status} {err.reason or ''}" if isinstance(err, ApiError) else str(err)

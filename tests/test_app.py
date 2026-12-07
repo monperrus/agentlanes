@@ -301,6 +301,8 @@ async def test_select_transcript_with_mouse_and_copy() -> None:
     server.worker_send(s, {"type": "assistant", "message": {"content": [
         {"type": "text", "text": "copy me please"}]}})
     app = make(server)
+    copied: list[str] = []
+    app.desktop_clipboard = lambda t: copied.append(t) is None
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: "copy me please" in log_text(app))
         log = app.query_one("#log", RichLog)
@@ -313,6 +315,8 @@ async def test_select_transcript_with_mouse_and_copy() -> None:
         await pilot.press("ctrl+c")
         await pilot.pause()
         assert "copy me please" in app.clipboard  # sent as OSC 52
+        assert any("copy me please" in t for t in copied), "and to the desktop clipboard"
+        assert any("📋 copied" in str(n.message) for n in app._notifications)
 
 
 async def test_partial_selection_inside_a_line() -> None:
@@ -415,3 +419,33 @@ async def test_session_without_pane_is_not_sent_and_text_comes_back() -> None:
         assert len(calls) == 2, "an unknown session triggers a new census before giving up"
         assert any("no tmux pane" in str(n.message) for n in app._notifications)
         assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
+
+
+def test_desktop_clipboard_really_reaches_x11() -> None:
+    import os
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from ccrtui._app import desktop_clipboard
+    if not os.environ.get("DISPLAY") or not shutil.which("xclip"):
+        pytest.skip("no X display")
+    saved = subprocess.run(["xclip", "-selection", "clipboard", "-o"], check=False,
+                           capture_output=True).stdout
+    try:
+        assert desktop_clipboard("ccrtui clipboard probe ✅")
+        got = subprocess.run(["xclip", "-selection", "clipboard", "-o"], check=False,
+                           capture_output=True,
+                             text=True, timeout=5).stdout
+        assert got == "ccrtui clipboard probe ✅"
+    finally:
+        subprocess.run(["xclip", "-selection", "clipboard"], input=saved, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+
+
+def test_desktop_clipboard_without_display_says_so(monkeypatch: object) -> None:
+    from ccrtui._app import desktop_clipboard
+    monkeypatch.delenv("DISPLAY", raising=False)  # type: ignore[attr-defined]
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)  # type: ignore[attr-defined]
+    assert desktop_clipboard("x") is False
