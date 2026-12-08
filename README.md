@@ -33,9 +33,10 @@ only that file's account.
 
 ## Screen
 
-- Left: Remote Control sessions, the ones waiting for you first (✋ permission, ❓ blocked,
-  ❌ failed, ⏳ waiting on something it started (CI, a wake, a job), ⚙️ running, ✅ done,
-  ❔ a state this TUI does not know), then most recent. The state comes from Claude
+- Left: Remote Control sessions, the latest end of turn first, reordered at each poll
+  (`external_metadata.turn.ended_at`; the last event for a session the API gives none).
+  State: ✋ permission, ❓ blocked, ❌ failed, ⏳ waiting on something it started (CI, a
+  wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know. The state comes from Claude
   Code's end-of-turn classifier, which files a turn that asks you something but also says
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.

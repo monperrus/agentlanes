@@ -14,18 +14,18 @@ from typing import Any
 
 Json = dict[str, Any]
 
-# status_bucket → (emoji, sort rank); lower rank = needs you sooner. review_ready is a
-# turn Claude Code's classifier calls "working": the agent ended it waiting on something it
-# started (CI, a wake, a job) and will go on by itself.
-BUCKETS: dict[str, tuple[str, int]] = {
-    "blocked": ("❓", 0),
-    "failed": ("❌", 1),
-    "review_ready": ("⏳", 2),
-    "working": ("⚙️", 3),
-    "in_progress": ("⚙️", 3),
-    "completed": ("✅", 4),
+# status_bucket → emoji. review_ready is a turn Claude Code's classifier calls "working":
+# the agent ended it waiting on something it started (CI, a wake, a job) and will go on
+# by itself.
+BUCKETS: dict[str, str] = {
+    "blocked": "❓",
+    "failed": "❌",
+    "review_ready": "⏳",
+    "working": "⚙️",
+    "in_progress": "⚙️",
+    "completed": "✅",
 }
-UNKNOWN_BUCKET = ("❔", 9)  # a status_bucket this TUI does not know yet
+UNKNOWN_BUCKET = "❔"  # a status_bucket this TUI does not know yet
 
 QUESTION_ID = re.compile(r"\bQ\d+\.\d+\b")  # `Q4.1`, as the end-of-turn "Need from you" asks
 
@@ -68,6 +68,7 @@ class SessionRow:
     created_at: str = ""
     account: str = ""  # label of the account it belongs to; "" when there is only one
     host: str = ""  # host it runs or last ran on, per the census; "" when unknown
+    turn_ended_at: str = ""  # ISO time its last turn ended; last_event_at when unknown
 
     @property
     def where(self) -> str:
@@ -80,7 +81,7 @@ class SessionRow:
             return "✋"
         if self.worker_status == "running":
             return "⚙️"
-        return BUCKETS.get(self.bucket, UNKNOWN_BUCKET)[0]
+        return BUCKETS.get(self.bucket, UNKNOWN_BUCKET)
 
     @property
     def stopped(self) -> bool:
@@ -92,12 +93,6 @@ class SessionRow:
         if self.archived:
             return "📦"
         return "🟢" if self.connected else "⚪"
-
-    @property
-    def rank(self) -> int:
-        if self.worker_status == "requires_action":
-            return -1
-        return BUCKETS.get(self.bucket, UNKNOWN_BUCKET)[1]
 
 
 def session_row(d: Json) -> SessionRow:
@@ -120,22 +115,39 @@ def session_row(d: Json) -> SessionRow:
         created_at=d.get("created_at") or "",
         account=d.get("x_account") or "",
         host=d.get("x_host") or "",
+        turn_ended_at=turn_ended_at(d),
     )
+
+
+def turn_ended_at(d: Json) -> str:
+    """ISO time the session's last turn ended (`external_metadata.turn.ended_at`, epoch
+    ms); its last event when the API does not say, as for sessions older than the field."""
+    ms = ((d.get("external_metadata") or {}).get("turn") or {}).get("ended_at")
+    if isinstance(ms, int | float):
+        return datetime.fromtimestamp(ms / 1000, UTC).isoformat()
+    return d.get("last_event_at") or d.get("updated_at") or ""
 
 
 def select_sessions(raw: list[Json], show_archived: bool = False,
                     asking: Collection[str] = ()) -> list[SessionRow]:
-    """Remote Control sessions (environment_kind bridge), the ones needing you first,
-    then most recent first. A review_ready session whose id is in *asking* (see
-    `asks_you`) counts as blocked."""
+    """Remote Control sessions (environment_kind bridge), the latest end of turn first. A
+    review_ready session whose id is in *asking* (see `asks_you`) counts as blocked."""
     rows = [session_row(d) for d in raw if d.get("environment_kind") == "bridge"]
     rows = [replace(r, bucket="blocked") if r.bucket == "review_ready" and r.id in asking
             else r for r in rows]
     rows = [r for r in rows if r.archived == show_archived]
-    rows.sort(key=lambda r: r.last_event_at, reverse=True)
-    if not show_archived:
-        rows.sort(key=lambda r: r.rank)
+    rows.sort(key=lambda r: _instant(r.turn_ended_at), reverse=True)
     return rows
+
+
+def _instant(iso: str) -> datetime:
+    """*iso* as an aware datetime, to compare `...Z` and `+00:00` spellings; unparsable
+    sorts oldest."""
+    try:
+        t = datetime.fromisoformat(iso)
+    except ValueError:
+        return datetime.min.replace(tzinfo=UTC)
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 def age(iso: str, now: datetime | None = None) -> str:

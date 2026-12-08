@@ -52,7 +52,7 @@ async def test_list_transcript_send_interrupt_archive() -> None:
     server = FakeServer()
     a = server.add_session("alpha", status_bucket="completed",
                            last_event_at="2026-11-10T10:00:00Z")
-    b = server.add_session("beta", status_bucket="blocked",
+    b = server.add_session("beta", status_bucket="blocked", last_event_at="2026-11-11T10:00:00Z",
                            external_metadata={"post_turn_summary": {"needs_action": "Q2.1?"}})
     server.worker_send(b, {"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Which branch?"}]}})
@@ -60,7 +60,7 @@ async def test_list_transcript_send_interrupt_archive() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 2)
-        assert [r.id for r in app.rows] == [b, a], "blocked session first"
+        assert [r.id for r in app.rows] == [b, a], "latest end of turn first"
         await until(pilot, lambda: "Which branch?" in log_text(app))
 
         await pilot.press("m")
@@ -184,8 +184,8 @@ async def test_blank_line_between_messages_and_tool_calls_not_results() -> None:
 
 async def test_polling_appends_without_clearing_transcript_or_table() -> None:
     server = FakeServer()
-    a = server.add_session("a", status_bucket="blocked")
-    b = server.add_session("b", status_bucket="completed")
+    a = server.add_session("a", external_metadata={"turn": {"ended_at": 2000}})
+    b = server.add_session("b", external_metadata={"turn": {"ended_at": 1000}})
     server.worker_send(b, {"type": "assistant", "message": {"content": [
         {"type": "text", "text": "old"}]}})
     app = make(server)
@@ -214,8 +214,7 @@ async def test_polling_appends_without_clearing_transcript_or_table() -> None:
         assert app.current == b and log_text(app).count("old") == 1
         assert clears == {"log": 0, "table": 0}
 
-        server.sessions[a].extra["status_bucket"] = "completed"  # b now sorts first
-        server.sessions[b].extra["status_bucket"] = "blocked"
+        server.sessions[b].extra["external_metadata"] = {"turn": {"ended_at": 3000}}  # b ends a turn
         await until(pilot, lambda: [r.id for r in app.rows] == [b, a])
         await asyncio.sleep(0.5)
         assert app.current == b and table.cursor_row == 0
@@ -376,7 +375,7 @@ async def test_poll_landing_right_after_a_cursor_move_keeps_it() -> None:
         assert table.cursor_row == 1
 
 
-async def test_review_ready_session_asking_a_question_sorts_as_blocked() -> None:
+async def test_review_ready_session_asking_a_question_shows_as_blocked() -> None:
     server = FakeServer()
     def say(sid: str, text: str, at: str) -> None:
         server.worker_send(sid, {"type": "assistant", "message": {"content": [
@@ -388,10 +387,10 @@ async def test_review_ready_session_asking_a_question_sorts_as_blocked() -> None
     say(b, "Wake set.\n\n**Need from you**\n- Q7.1: merge?", "2026-11-01T00:00:00Z")
     app = make(server)
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(b, "❓"), (a, "⏳")])
+        await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(a, "⏳"), (b, "❓")])
         say(a, "Q8.1 in the text but no new event time", "2026-11-10T00:00:00Z")
         await asyncio.sleep(0.6)  # three polls: a's last message is not read again
-        assert [r.id for r in app.rows] == [b, a]
+        assert [r.state for r in app.rows] == ["⏳", "❓"]
         say(a, "**Need from you**\n- Q8.1: go?", "2026-11-11T00:00:00Z")
         await until(pilot, lambda: [r.state for r in app.rows] == ["❓", "❓"])
 

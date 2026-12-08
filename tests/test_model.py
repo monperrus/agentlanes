@@ -18,7 +18,7 @@ def sess(sid: str, **kw: object) -> dict[str, object]:
             "connection_status": "connected", "worker_status": "idle", **kw}
 
 
-def test_select_puts_waiting_sessions_first_and_hides_others() -> None:
+def test_select_puts_latest_end_of_turn_first_and_hides_others() -> None:
     raw = [
         sess("done", status_bucket="completed", last_event_at="2026-11-10T10:00:00Z",
              created_at="2026-11-01T10:00:00Z"),
@@ -30,10 +30,10 @@ def test_select_puts_waiting_sessions_first_and_hides_others() -> None:
                                 "context_usage": {"used_tokens": 250, "max_tokens": 1000}}),
     ]
     rows = select_sessions(raw)
-    assert [r.id for r in rows] == ["ask", "blocked", "done"]
-    assert (rows[0].state, rows[1].state, rows[2].state) == ("✋", "❓", "✅")
+    assert [r.id for r in rows] == ["done", "blocked", "ask"]
+    assert (rows[0].state, rows[1].state, rows[2].state) == ("✅", "❓", "✋")
     assert rows[1].summary == "Q1.1 pick" and rows[1].context_pct == 25
-    assert rows[2].created_at == "2026-11-01T10:00:00Z" and rows[0].created_at == ""
+    assert rows[0].created_at == "2026-11-01T10:00:00Z" and rows[2].created_at == ""
     assert [r.id for r in select_sessions(raw, show_archived=True)] == ["old"]
 
 
@@ -63,7 +63,22 @@ def test_asking_review_ready_session_sorts_as_blocked() -> None:
            sess("wait", status_bucket="review_ready", last_event_at="2026-11-09T00:00:00Z"),
            sess("ask", status_bucket="review_ready", last_event_at="2026-11-01T00:00:00Z")]
     rows = select_sessions(raw, asking={"ask", "done"})
-    assert [(r.id, r.state) for r in rows] == [("ask", "❓"), ("wait", "⏳"), ("done", "✅")]
+    assert [(r.id, r.state) for r in rows] == [("done", "✅"), ("wait", "⏳"), ("ask", "❓")]
+
+
+def test_order_is_end_of_turn_not_last_event() -> None:
+    # "busy" has events after "idle" ended its turn, but its own turn ended earlier: an
+    # event mid-turn does not move a session. "legacy" has no turn time: its last event.
+    def turn(ms: int) -> dict[str, object]:
+        return {"turn": {"ended_at": ms}}
+    raw = [sess("busy", last_event_at="2026-11-10T12:00:00Z",
+                external_metadata=turn(1794225600000)),  # 2026-11-09T12:00Z
+           sess("idle", last_event_at="2026-11-10T00:00:00Z",
+                external_metadata=turn(1794268800000)),  # 2026-11-10T00:00Z
+           sess("legacy", last_event_at="2026-11-09T18:00:00Z")]
+    rows = select_sessions(raw)
+    assert [r.id for r in rows] == ["idle", "legacy", "busy"]
+    assert rows[0].turn_ended_at == "2026-11-10T00:00:00+00:00"
 
 
 def test_age() -> None:
@@ -195,11 +210,11 @@ def test_allow_deny_and_question_answers() -> None:
         "questions": [q], "answers": {"Which?": "B"}, "annotations": {}}
 
 
-def test_every_bucket_has_an_emoji_and_failed_sorts_after_blocked() -> None:
+def test_every_bucket_has_an_emoji() -> None:
     raw = [sess(b, status_bucket=b, last_event_at=f"2026-11-0{i}T00:00:00Z")
            for i, b in enumerate(["completed", "working", "review_ready", "failed", "blocked",
                                   "something_new", ""], 1)]
     rows = select_sessions(raw)
     assert [(r.id, r.state) for r in rows] == [
-        ("blocked", "❓"), ("failed", "❌"), ("review_ready", "⏳"), ("working", "⚙️"),
-        ("completed", "✅"), ("", "❔"), ("something_new", "❔")]
+        ("", "❔"), ("something_new", "❔"), ("blocked", "❓"), ("failed", "❌"),
+        ("review_ready", "⏳"), ("working", "⚙️"), ("completed", "✅")]
