@@ -692,3 +692,11 @@ async def test_a_refused_start_names_accounts_by_label(tmp_path: Path) -> None:
         text = app.query_one("#stopped-text", Static)
         await until(pilot, lambda: "account hazelbra (uuid-b), not alice (uuid-a)"
                     in str(text.render()))
+
+
+def test_tool_call_and_result_have_different_colors() -> None:
+    from ccrtui._app import render_entry
+    from ccrtui._model import Entry
+    call = render_entry(Entry("tool", "ls", who="Bash"))
+    result = render_entry(Entry("result", "file.txt"))
+    assert call.spans[0].style != result.spans[0].style  # type: ignore[union-attr]

@@ -78,7 +78,7 @@ def render_entry(e: Entry) -> RenderableType:
         return Markdown(e.text)
     styles = {
         "you": ("📱 you ", "bold cyan"), "peer": (f"🔀 {e.who} ", "bold magenta"),
-        "prompt": ("⌨️  ", "bold"), "tool": (f"🔧 {e.who} ", "dim"),
+        "prompt": ("⌨️  ", "bold"), "tool": (f"🔧 {e.who} ", "green"),
         "result": ("   ↳ ", "dim"), "error": ("   ↳ ❌ ", "red"),
         "task": ("⏳ ", "dim italic"),
         "permission": (f"✋ permission asked: {e.who} ", "bold yellow"),
