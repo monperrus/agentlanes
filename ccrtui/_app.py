@@ -103,8 +103,11 @@ class Transcript(RichLog):
             a, b = max(start - scroll_x, 0), max(end - scroll_x, 0)
             if b > a:
                 style = self.screen.get_component_rich_style("screen--selection")
-                left, mid, right = line.divide([a, b, line.cell_length])[:3]
-                line = Strip.join([left, mid.apply_style(style), right])
+                # crop, not divide: divide returns fewer parts than cuts when a cut
+                # passes the strip's end (a line wider than the view) or splits ⌨ from
+                # its zero-width variation selector (rich's Segment.divide)
+                line = Strip.join([line.crop(0, a), line.crop(a, b).apply_style(style),
+                                   line.crop(b)])
         return line.apply_offsets(scroll_x, y)
 
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:

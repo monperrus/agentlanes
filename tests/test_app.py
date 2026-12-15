@@ -12,6 +12,7 @@ import httpx
 import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
+from rich.text import Text
 from textual.widgets import Button, DataTable, Input, RichLog, Static
 
 from ccrtui import RemoteSessions
@@ -359,6 +360,30 @@ async def test_partial_selection_inside_a_line() -> None:
         await pilot.mouse_up(log, offset=(x + 3, row))
         await pilot.pause()
         assert app.screen.get_selected_text() == "beta"
+
+
+async def test_selection_over_a_prompt_line_wider_than_the_view_renders() -> None:
+    """The ⌨️ prefix has a variation selector: Strip.divide then returns two strips,
+    not three, when cut right after ⌨ and at the strip's end. A line wider than the
+    strip drawn (written before the pane narrowed), selected from its second cell to
+    its end, crashed the app."""
+    server = FakeServer()
+    s = server.add_session("s")
+    server.worker_send(s, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "before"}]}})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: "before" in log_text(app))
+        log = app.query_one("#log", RichLog)
+        log.write(Text("⌨️  " + "x" * 150), width=200)
+        log.write(Text("after"))
+        await pilot.pause()
+        row = next(i for i, line in enumerate(log.lines) if "⌨" in line.text)
+        await pilot.mouse_down(log, offset=(2, row))  # cell 1 of the line: inside ⌨️
+        await pilot.hover(log, offset=(3, row + 1))
+        await pilot.mouse_up(log, offset=(3, row + 1))
+        await pilot.pause()
+        assert "xxx" in (app.screen.get_selected_text() or "")
 
 
 async def test_poll_landing_right_after_a_cursor_move_keeps_it() -> None:
