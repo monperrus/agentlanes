@@ -47,6 +47,7 @@ from ._model import (
 )
 
 ASK_EVENTS = 20  # newest events searched for a review_ready session's last message
+SENT_POLLS = (0.0, 1.0, 2.0, 4.0, 8.0)  # seconds after a send to read the transcript again
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
 # Opening a session reads older pages while its events show fewer than FILL_ENTRIES
 # transcript entries: a worker that reconnects often leaves pages of `init` events only
@@ -219,6 +220,7 @@ class RemoteSessions(App[None]):
     #info { height: auto; padding: 0 1; background: $boost; }
     #pending { height: auto; padding: 0 1; background: $warning 30%; display: none; }
     #log { height: 1fr; padding: 0 1; }
+    #outbox { height: auto; max-height: 30%; padding: 0 1; color: $text-muted; display: none; }
     #msg { dock: bottom; height: auto; max-height: 50%; }
     #stopped { height: 1fr; padding: 1 2; display: none; }
     #stopped-text { height: auto; margin-bottom: 1; }
@@ -273,6 +275,7 @@ class RemoteSessions(App[None]):
         self.rows: list[SessionRow] = []
         self.current: str | None = None  # session whose transcript is shown
         self.drafts: dict[str, str] = {}  # session → unsent text typed for it
+        self.outbox: dict[str, list[str]] = {}  # session → sent texts its transcript lacks yet
         self.last_seq = 0
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
         self.tools: dict[str, str] = {}  # tool_use id → tool name, in `current`'s transcript
@@ -285,6 +288,7 @@ class RemoteSessions(App[None]):
                 yield Static(id="info")
                 yield Static(id="pending")
                 yield Transcript(id="log", wrap=True, markup=False, auto_scroll=True)
+                yield Static(id="outbox")
                 with Vertical(id="stopped"):
                     yield Static(id="stopped-text")
                     yield Button("▶ Start again (s)", id="start", variant="success")
@@ -512,6 +516,7 @@ class RemoteSessions(App[None]):
             else:
                 self.drafts.pop(self.current, None)
         self.current = sid
+        self._show_outbox()
         box.load_text(self.drafts.get(sid, "") if sid is not None else "")
         box.move_cursor(box.document.end)
 
@@ -543,10 +548,31 @@ class RemoteSessions(App[None]):
             self.last_seq = seq(ev)
             track_permission(self.pending, ev)
             for entry in render_event(ev, self.tools):
+                if entry.kind in ("prompt", "you"):
+                    self._arrived(sid, entry.text)
                 if entry.kind not in ATTACHED and log.lines:
                     log.write(Text(""))
                 log.write(render_entry(entry))
         self._show_pending()
+
+    def _arrived(self, sid: str, text: str) -> None:
+        """The transcript now shows *text*: it leaves *sid*'s outbox."""
+        sent = self.outbox.get(sid, [])
+        key = " ".join(text.split())
+        for i, t in enumerate(sent):
+            if " ".join(t.split()) == key:
+                del sent[i]
+                self._show_outbox()
+                return
+
+    def _show_outbox(self) -> None:
+        """What was sent to the current session but its transcript does not show yet:
+        the API gets a typed prompt seconds after Enter."""
+        w = self.query_one("#outbox", Static)
+        sent = self.outbox.get(self.current or "", [])
+        w.display = bool(sent)
+        if sent:
+            w.update(Text("\n".join(f"⌨️  {t}  ⏳" for t in sent), style="italic"))
 
     def _first_pending(self) -> Permission | None:
         return next(iter(self.pending.values()), None)
@@ -579,6 +605,8 @@ class RemoteSessions(App[None]):
             return
         ev.box.clear()
         self.drafts.pop(self.current, None)
+        self.outbox.setdefault(self.current, []).append(text)
+        self._show_outbox()
         self.send(self.current, text)
 
     @work(thread=True, exclusive=True, group="panes")
@@ -605,8 +633,9 @@ class RemoteSessions(App[None]):
                                    client_platform=self.platform)
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
+            self._later(self._drop_sent, sid, text)
             return
-        self._later(self.load_events, sid, POLL_EVENTS)
+        self._later(self._poll_soon, sid)
 
     def _type(self, sid: str, text: str) -> None:
         """Type *text* into *sid*'s tmux pane; never falls back to the API. A session the
@@ -623,12 +652,28 @@ class RemoteSessions(App[None]):
             detail = getattr(err, "stderr", None) or str(err)
             self._later(self._unsent, sid, text, f"tmux {pane}: {detail.strip()}")
             return
-        self._later(self.load_events, sid, POLL_EVENTS)
+        self._later(self._poll_soon, sid)
+
+    def _poll_soon(self, sid: str) -> None:
+        """Read *sid*'s transcript a few times soon after a send, not only at the next
+        poll: the prompt reaches the API a second or a few after it was typed."""
+        def again() -> None:
+            if self.current == sid and self.stopped_view != sid:
+                self.load_events(sid, POLL_EVENTS)
+        for delay in SENT_POLLS:
+            self.set_timer(delay, again)
+
+    def _drop_sent(self, sid: str, text: str) -> None:
+        sent = self.outbox.get(sid, [])
+        if text in sent:
+            sent.remove(text)
+            self._show_outbox()
 
     def _unsent(self, sid: str, text: str, why: str) -> None:
         """Not sent: say why and give the text back to *sid*'s draft, unless you typed
         anew there."""
         self.notify(f"❌ not sent: {why}"[:300], severity="error")
+        self._drop_sent(sid, text)
         if sid != self.current:
             self.drafts.setdefault(sid, text)
             return

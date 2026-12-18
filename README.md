@@ -54,6 +54,9 @@ only that file's account.
   `▶ Start again` button (see below); once it runs again, its transcript comes back.
 - Right, bottom: the message box. Each session keeps its own unsent draft: switch away and
   back, and what you typed for it is there again (for as long as the TUI runs).
+  A sent message shows at once above the box as `⌨️ text ⏳`, until the transcript has it:
+  a prompt typed into the tmux pane reaches the API several seconds after Enter, so the
+  transcript is read again 0, 1, 2, 4 and 8 s after a send.
 
 ## Keys
 

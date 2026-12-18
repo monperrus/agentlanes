@@ -448,6 +448,27 @@ async def test_messages_go_to_the_tmux_pane_not_the_api() -> None:
         assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
 
 
+async def test_sent_text_shows_at_once_until_the_transcript_has_it() -> None:
+    from ccrtui._tmux import Pane
+    server = FakeServer()
+    s = server.add_session("alpha")
+    typed: list[str] = []
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         panes=lambda: {s: Pane("cedar", "%3")},
+                         typer=lambda p, t: typed.append(t))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await pilot.press("m", *"go on", "enter")
+        outbox = app.query_one("#outbox", Static)
+        await until(pilot, lambda: outbox.display and "go on" in str(outbox.render()))
+        assert "go on" not in log_text(app)
+        await until(pilot, lambda: typed == ["go on"])
+        server.worker_send(s, {"type": "user", "message": {"content": "go on"}})
+        # no 60 s poll: the burst of polls after typing picks the prompt up
+        await until(pilot, lambda: "go on" in log_text(app), timeout=4)
+        await until(pilot, lambda: not outbox.display)
+
+
 async def test_each_session_keeps_its_own_unsent_draft() -> None:
     server = FakeServer()
     a = server.add_session("a", last_event_at="2026-11-11T10:00:00Z")
