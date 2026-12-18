@@ -448,6 +448,31 @@ async def test_messages_go_to_the_tmux_pane_not_the_api() -> None:
         assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
 
 
+async def test_each_session_keeps_its_own_unsent_draft() -> None:
+    server = FakeServer()
+    a = server.add_session("a", last_event_at="2026-11-11T10:00:00Z")
+    b = server.add_session("b", last_event_at="2026-11-10T10:00:00Z")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == a and len(app.rows) == 2)
+        box = app.query_one("#msg", MessageBox)
+        await pilot.press("tab", *"for a", "shift+tab", "down")
+        await until(pilot, lambda: app.current == b)
+        assert box.text == "", "b's box does not show a's draft"
+        await pilot.press("tab", *"for b", "shift+tab", "up")
+        await until(pilot, lambda: app.current == a)
+        assert box.text == "for a"
+        await pilot.press("tab", *"!", "enter")
+        await until(pilot, lambda: any("for a!" in str(e["payload"]) for e in
+                                       server.sessions[a].inbound))
+        await pilot.press("shift+tab", "down")
+        await until(pilot, lambda: app.current == b)
+        assert box.text == "for b"
+        await pilot.press("up")
+        await until(pilot, lambda: app.current == a)
+        assert box.text == "", "a sent draft is gone"
+
+
 async def test_session_without_pane_is_not_sent_and_text_comes_back() -> None:
     server = FakeServer()
     s = server.add_session("alpha")

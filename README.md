@@ -52,6 +52,8 @@ only that file's account.
   opening line) and 3 lines of output; other tools show one line of each.
   A stopped (⚪, not archived) session shows no transcript and no message box, but a
   `▶ Start again` button (see below); once it runs again, its transcript comes back.
+- Right, bottom: the message box. Each session keeps its own unsent draft: switch away and
+  back, and what you typed for it is there again (for as long as the TUI runs).
 
 ## Keys
 

@@ -272,6 +272,7 @@ class RemoteSessions(App[None]):
         self.show_archived = False
         self.rows: list[SessionRow] = []
         self.current: str | None = None  # session whose transcript is shown
+        self.drafts: dict[str, str] = {}  # session → unsent text typed for it
         self.last_seq = 0
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
         self.tools: dict[str, str] = {}  # tool_use id → tool name, in `current`'s transcript
@@ -498,9 +499,21 @@ class RemoteSessions(App[None]):
             return  # stale: the cursor moved again (e.g. list rebuilt) before we got here
         sid = ev.row_key.value
         if sid and sid != self.current:
-            self.current = sid
+            self._switch(sid)
             self._open(sid)
             self._show_info()
+
+    def _switch(self, sid: str | None) -> None:
+        """Make *sid* current: the message box keeps each session's unsent draft."""
+        box = self.query_one("#msg", MessageBox)
+        if self.current is not None:
+            if box.text:
+                self.drafts[self.current] = box.text
+            else:
+                self.drafts.pop(self.current, None)
+        self.current = sid
+        box.load_text(self.drafts.get(sid, "") if sid is not None else "")
+        box.move_cursor(box.document.end)
 
     @work(thread=True, exclusive=True, group="events")
     def load_events(self, sid: str, limit: int, fill: bool = False) -> None:
@@ -565,6 +578,7 @@ class RemoteSessions(App[None]):
         if not text or not self.current:
             return
         ev.box.clear()
+        self.drafts.pop(self.current, None)
         self.send(self.current, text)
 
     @work(thread=True, exclusive=True, group="panes")
@@ -601,19 +615,23 @@ class RemoteSessions(App[None]):
             self._load_panes()
         pane = self.panes.get(sid)
         if pane is None:
-            self._later(self._unsent, text, "no tmux pane known for this session")
+            self._later(self._unsent, sid, text, "no tmux pane known for this session")
             return
         try:
             self.typer(pane, text)
         except (OSError, subprocess.SubprocessError) as err:
             detail = getattr(err, "stderr", None) or str(err)
-            self._later(self._unsent, text, f"tmux {pane}: {detail.strip()}")
+            self._later(self._unsent, sid, text, f"tmux {pane}: {detail.strip()}")
             return
         self._later(self.load_events, sid, POLL_EVENTS)
 
-    def _unsent(self, text: str, why: str) -> None:
-        """Not sent: say why and give the text back to the box, unless you typed anew."""
+    def _unsent(self, sid: str, text: str, why: str) -> None:
+        """Not sent: say why and give the text back to *sid*'s draft, unless you typed
+        anew there."""
         self.notify(f"❌ not sent: {why}"[:300], severity="error")
+        if sid != self.current:
+            self.drafts.setdefault(sid, text)
+            return
         box = self.query_one("#msg", MessageBox)
         if not box.text:
             box.load_text(text)
@@ -674,7 +692,7 @@ class RemoteSessions(App[None]):
 
     def action_toggle_archived(self) -> None:
         self.show_archived = not self.show_archived
-        self.current = None
+        self._switch(None)
         self.pending.clear()
         self._show_pending()
         self.query_one("#log", RichLog).clear()
