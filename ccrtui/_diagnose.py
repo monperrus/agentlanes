@@ -31,7 +31,8 @@ import glob, json, os, subprocess, sys, time, urllib.error, urllib.request
 cse, local, config = sys.argv[1:4]
 bridge = "session_" + cse[len("cse_"):]
 home = os.path.expanduser("~")
-out = {"now": time.time(), "boot": None, "procs": [], "transcript": None, "net": None}
+out = {"now": time.time(), "boot": None, "procs": [], "transcript": None, "net": None,
+       "login": None}
 try:
     out["boot"] = next(int(l.split()[1]) for l in open("/proc/stat") if l.startswith("btime"))
 except (OSError, StopIteration):
@@ -62,6 +63,13 @@ for path in sorted(glob.glob(home + "/.claude*/sessions/*.json")):
                                "bridgeSessionId", "sessionId")}
     p["file"] = path
     p["alive"] = isinstance(d.get("pid"), int) and alive(d["pid"], d.get("procStart"))
+    if p["alive"]:  # the name only: a setup-token token in its environment wins over a login
+        try:
+            env = open("/proc/%d/environ" % d["pid"], "rb").read().split(b"\0")
+            p["env_token"] = any(v.startswith(b"CLAUDE_CODE_OAUTH_TOKEN=") and len(v) > 24
+                                 for v in env)
+        except OSError:
+            pass
     pane = (d.get("tmux") or "").rpartition(".")[2]
     if pane.startswith("%"):
         state = tmux("display-message", "-p", "-t", pane, "#{pane_dead} #{pane_current_command}")
@@ -73,6 +81,14 @@ for path in sorted(glob.glob(home + "/.claude*/sessions/*.json")):
                 lines.pop()
             p["pane"] = {"id": pane, "dead": dead == "1", "command": cmd, "tail": lines[-8:]}
     out["procs"].append(p)
+
+creds = (config or home + "/.claude") + "/.credentials.json"
+try:  # whether the config dir holds a full login now (token lengths only, never values)
+    o = json.load(open(creds)).get("claudeAiOauth") or {}
+    out["login"] = {"ok": bool(o.get("accessToken") and o.get("refreshToken")),
+                    "written": os.path.getmtime(creds)}
+except (OSError, ValueError, AttributeError):
+    pass
 
 if local:
     cfg = config or home + "/.claude"
@@ -189,13 +205,24 @@ def verdict(host: str, facts: dict[str, Any]) -> Diagnosis:
         p = live[0]
         net = facts.get("net")
         said = said_in_pane((p.get("pane") or {}).get("tail") or [])
+        login = facts.get("login") or {}
+        if LOGIN.search(said) and p.get("env_token"):
+            what = "🔑 setup-token only, alive"
+            said += (" — it runs with CLAUDE_CODE_OAUTH_TOKEN, which Remote Control refuses: "
+                     "restart it without that variable")
+        elif LOGIN.search(said) and login.get("ok"):
+            what = "🟡 alive but disconnected"
+            said += (f" — but {host} is logged in again (since {_when(login.get('written'))}): "
+                     "type /remote-control in its pane")
+        elif LOGIN.search(said):
+            what = "🔑 login required, alive"
+        else:
+            what = "🟡 alive but disconnected"
         cause = f"its pane says: {said}" if said else (
             "the host does not reach api.anthropic.com (" + str(net) + "): a network problem"
             if net != "ok" else
             "the host reaches api.anthropic.com, so the Remote Control link itself "
             "dropped, or Remote Control was turned off in that session")
-        what = ("🔑 login required, alive" if LOGIN.search(said) else
-                "🟡 alive but disconnected")
         head = (f"{what}: Claude Code {p.get('version') or ''} runs it on "
                 f"{host} (pid {p['pid']}, {p.get('status') or '?'}, last active "
                 f"{_when((p.get('updatedAt') or 0) / 1000)}); {cause}. Do not start it again: "
@@ -206,7 +233,10 @@ def verdict(host: str, facts: dict[str, Any]) -> Diagnosis:
                    + [(t or {}).get("mtime") or 0])
     rebooted = bool(boot and activity and boot > activity)
     err, last = (t or {}).get("error") or {}, (t or {}).get("last") or {}
-    if err and err.get("timestamp") == last.get("timestamp") and LOGIN.search(err["text"]):
+    login = facts.get("login") or {}
+    relogged = login.get("ok") and (login.get("written") or 0) > (_iso(err.get("timestamp")) or 0)
+    if err and err.get("timestamp") == last.get("timestamp") and LOGIN.search(err["text"]) \
+            and not relogged:
         head = (f"🔑 login required: no Claude Code process on {host} runs it, and its last "
                 f"words were a login error; log in there, then start it again.")
     elif procs:

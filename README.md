@@ -113,6 +113,11 @@ session the TUI asks the host it ran on (found as for a start, below), every 5 m
   entry, ask for `/login` (an OAuth token unavailable, a 401, or a `setup-token` token:
   Remote Control takes only a full login, `claude auth login`). Alive or not, nothing
   reconnects until that host's config dir is logged in again.
+  The probe also reads whether that config dir holds a full login now (token lengths
+  only), and whether the process has `CLAUDE_CODE_OAUTH_TOKEN` in its environment (the
+  name only): a login message left in the pane after a new login is 🟡 (`/remote-control`
+  in the pane), and a process started with a setup-token token stays 🔑 until it is
+  restarted without it, since that variable wins over the login.
 - 🟡 alive but disconnected: a Claude Code process still runs it there. Claude Code keeps
   `~/.claude*/sessions/<pid>.json` (`bridgeSessionId`, `procStart`) while it runs; the pid
   and its start time match a live process. Claude Code's own reason leads when its pane

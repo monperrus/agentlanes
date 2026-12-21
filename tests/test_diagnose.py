@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -165,3 +166,39 @@ def test_a_setup_token_session_is_told_it_needs_a_full_login() -> None:
     facts = {"procs": [{"pid": 1, "alive": True, "pane": {
         "id": "%1", "dead": False, "command": "claude", "tail": tail}}], "net": "ok"}
     assert verdict("r", facts).icon == "🔑"
+
+
+def test_a_login_message_left_in_the_pane_after_the_host_logged_in_again() -> None:
+    tail = ["● Remote Control disconnected — OAuth token unavailable — run /login", "─" * 9]
+    proc = {"pid": 1, "alive": True, "pane": {"id": "%1", "dead": False, "command": "claude",
+                                               "tail": tail}}
+    back = {"ok": True, "written": 1797830000.0}
+    d = verdict("r", {"procs": [proc], "net": "ok", "login": back})
+    assert d.icon == "🟡" and "logged in again" in d.headline and "/remote-control" in d.headline
+    d = verdict("r", {"procs": [{**proc, "env_token": True}], "net": "ok", "login": back})
+    assert d.icon == "🔑" and "without that variable" in d.headline
+    assert verdict("r", {"procs": [proc], "net": "ok",
+                         "login": {"ok": False, "written": 1.0}}).icon == "🔑"
+
+
+def test_an_old_login_error_does_not_need_a_login_once_logged_in_again() -> None:
+    t = {"file": "t", "mtime": 1.0, "last": {"type": "assistant", "timestamp": "2026-12-20T10:00:00Z"},
+         "error": {"text": "Please run /login", "timestamp": "2026-12-20T10:00:00Z"}}
+    assert verdict("b", {"procs": [], "transcript": t}).icon == "🔑"
+    later = {"ok": True, "written": datetime(2026, 12, 21).timestamp()}
+    assert verdict("b", {"procs": [], "transcript": t, "login": later}).icon != "🔑"
+
+
+def test_the_probe_reads_the_login_state_never_the_token(tmp_path: Path) -> None:
+    d = tmp_path / ".claude"
+    d.mkdir()
+    (d / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "sk-ant-oat-SECRET", "refreshToken": "sk-ant-ort-SECRET"}}))
+    env = {**os.environ, "HOME": str(tmp_path)}
+    out = subprocess.run(["python3", "-c", PROBE, CSE, LOCAL, ""], env=env,
+                         capture_output=True, text=True, check=True).stdout
+    assert json.loads(out)["login"]["ok"] is True and "SECRET" not in out
+    (d / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "", "refreshToken": ""}}))
+    assert json.loads(subprocess.run(["python3", "-c", PROBE, CSE, LOCAL, ""], env=env,
+                      capture_output=True, text=True, check=True).stdout)["login"]["ok"] is False
