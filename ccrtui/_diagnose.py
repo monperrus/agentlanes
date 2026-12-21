@@ -19,6 +19,9 @@ from typing import Any
 
 from . import _restart
 
+# Claude Code's words when its login no longer works (pane or API error): needs /login
+LOGIN = re.compile(r"/login|OAuth token|authentication_error|Invalid API key|not logged in",
+                   re.IGNORECASE)
 SSH_FAILED = 255  # ssh's exit status when it could not reach the host
 
 # Run on the host: python3 -c PROBE <cse_id> <local session id> <config dir>.
@@ -125,6 +128,11 @@ class Diagnosis:
     alive: bool = False
     at: datetime = field(default_factory=datetime.now)
 
+    @property
+    def icon(self) -> str:
+        """The headline's leading emoji: 🔑 🟡 💀 🔄 ⏹ 🔌 ❔."""
+        return self.headline.split(" ", 1)[0]
+
     def text(self) -> str:
         return "\n".join([self.headline, *self.details])
 
@@ -180,11 +188,14 @@ def verdict(host: str, facts: dict[str, Any]) -> Diagnosis:
         p = live[0]
         net = facts.get("net")
         said = said_in_pane((p.get("pane") or {}).get("tail") or [])
-        cause = f"its pane says: {said}" if said else ("the host does not reach api.anthropic.com (" + str(net) + "): a network problem"
-                 if net != "ok" else
-                 "the host reaches api.anthropic.com, so the Remote Control link itself "
-                 "dropped, or Remote Control was turned off in that session")
-        head = (f"🟡 alive but disconnected: Claude Code {p.get('version') or ''} runs it on "
+        cause = f"its pane says: {said}" if said else (
+            "the host does not reach api.anthropic.com (" + str(net) + "): a network problem"
+            if net != "ok" else
+            "the host reaches api.anthropic.com, so the Remote Control link itself "
+            "dropped, or Remote Control was turned off in that session")
+        what = ("🔑 login required, alive" if LOGIN.search(said) else
+                "🟡 alive but disconnected")
+        head = (f"{what}: Claude Code {p.get('version') or ''} runs it on "
                 f"{host} (pid {p['pid']}, {p.get('status') or '?'}, last active "
                 f"{_when((p.get('updatedAt') or 0) / 1000)}); {cause}. Do not start it again: "
                 "that would be a second Claude Code on the same conversation. Reconnect it in "
@@ -193,7 +204,11 @@ def verdict(host: str, facts: dict[str, Any]) -> Diagnosis:
     activity = max([(p.get("updatedAt") or 0) / 1000 for p in procs]
                    + [(t or {}).get("mtime") or 0])
     rebooted = bool(boot and activity and boot > activity)
-    if procs:
+    err, last = (t or {}).get("error") or {}, (t or {}).get("last") or {}
+    if err and err.get("timestamp") == last.get("timestamp") and LOGIN.search(err["text"]):
+        head = (f"🔑 login required: no Claude Code process on {host} runs it, and its last "
+                f"words were a login error; log in there, then start it again.")
+    elif procs:
         p = procs[0]
         head = (f"💀 its Claude Code process (pid {p['pid']}) on {host} is gone without a clean "
                 f"exit, last active {_when(activity)}: ")

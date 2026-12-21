@@ -89,12 +89,6 @@ class SessionRow:
         `_diagnose` asks its host)."""
         return not self.connected and not self.archived
 
-    @property
-    def dot(self) -> str:
-        if self.archived:
-            return "📦"
-        return "🟢" if self.connected else "⚪"
-
 
 def session_row(d: Json) -> SessionRow:
     meta = d.get("external_metadata") or {}

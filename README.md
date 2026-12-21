@@ -35,14 +35,16 @@ only that file's account.
 
 - Left: Remote Control sessions, the latest end of turn first, reordered at each poll
   (`external_metadata.turn.ended_at`; the last event for a session the API gives none).
-  State: ✋ permission, ❓ blocked, ❌ failed, ⏳ waiting on something it started (CI, a
+  The first column is one icon. A session connected to claude.ai (a Claude Code process
+  runs it) shows its state: ✋ permission, ❓ blocked, ❌ failed, ⏳ waiting on something it started (CI, a
   wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know. The state comes from Claude
   Code's end-of-turn classifier, which files a turn that asks you something but also says
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
-  🟢 = a Claude Code process is connected to claude.ai, ⚪ = none is (the process may
-  still run: see "Why a session is ⚪"),
-  📦 = archived. The third column says whose and where: `hazelbra@willow` = the account
+  A session with no process connected shows why, as its host says (see "Why a session
+  is ⚪"): 🔑 login required, 🟡 alive but disconnected, 💀 killed or crashed, 🔄 host
+  rebooted, ⏹ exited, 🔌 host unreachable, ⚪ until its host has answered (asked again
+  every 5 minutes). 📦 = archived. The third column says whose and where: `hazelbra@willow` = the account
   (its email's local part, shown with several accounts) and the host the session runs or
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
 - Right, top: the highlighted session's state, context window used, account (with several)
@@ -103,10 +105,13 @@ session, not from you.
 
 ## Why a session is ⚪
 
-The API's `connection_status` only says that no Remote Control link is up. While a ⚪
-session's panel shows, the TUI asks the host it ran on (found as for a start, below) and
-shows the answer, asked again every minute:
+The API's `connection_status` only says that no Remote Control link is up. For each such
+session the TUI asks the host it ran on (found as for a start, below), every 5 minutes
+(every minute while its panel shows), and shows the answer as its icon and in its panel:
 
+- 🔑 login required: Claude Code's own words, in its pane or as the transcript's last
+  entry, ask for `/login` (an OAuth token unavailable, a 401). Alive or not, nothing
+  reconnects until that host's config dir is logged in again.
 - 🟡 alive but disconnected: a Claude Code process still runs it there. Claude Code keeps
   `~/.claude*/sessions/<pid>.json` (`bridgeSessionId`, `procStart`) while it runs; the pid
   and its start time match a live process. Claude Code's own reason leads when its pane

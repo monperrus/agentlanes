@@ -52,7 +52,8 @@ POLL_EVENTS = 50  # newest events fetched per poll of the open session
 # Opening a session reads older pages while its events show fewer than FILL_ENTRIES
 # transcript entries: a worker that reconnects often leaves pages of `init` events only
 FILL_ENTRIES, FILL_PAGES = 10, 20
-DIAGNOSE_EVERY = 60  # seconds a ⚪ session's diagnosis stands before its host is asked again
+DIAGNOSE_EVERY = 60  # seconds a shown ⚪ session's diagnosis stands before its host is asked again
+LIST_DIAGNOSE_EVERY = 300  # same, for the ⚪ sessions of the list, whose icon it gives
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
@@ -304,7 +305,7 @@ class RemoteSessions(App[None]):
 
     def on_mount(self) -> None:
         t = self.query_one("#sessions", DataTable)
-        t.add_columns("", "", "", "title", "age", "idle")
+        t.add_columns("", "", "title", "age", "idle")
         self.action_refresh()
         if self.find_accounts is not None:
             self.refresh_accounts()
@@ -417,6 +418,9 @@ class RemoteSessions(App[None]):
         return out
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
+        for r in rows:
+            if r.stopped:
+                self._diagnose_if_old(r.id, LIST_DIAGNOSE_EVERY)
         t = self.query_one("#sessions", DataTable)
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
@@ -438,10 +442,28 @@ class RemoteSessions(App[None]):
         self.sub_title = f"{len(rows)} {'archived' if self.show_archived else 'live'} sessions"
         self._show_info()
 
-    @staticmethod
-    def _cells(r: SessionRow) -> tuple[str, ...]:
-        return (r.dot, r.state, r.where, r.title[:40], age(r.created_at),
-                age(r.last_event_at))
+    def _cells(self, r: SessionRow) -> tuple[str, ...]:
+        return (self._mark(r), r.where, r.title[:40], age(r.created_at), age(r.last_event_at))
+
+    def _mark(self, r: SessionRow) -> str:
+        """One icon: 📦 archived; a connected session's state; a ⚪ one's diagnosis (🔑
+        login required, 🟡 alive, 💀 killed, 🔄 rebooted, ⏹ exited, 🔌 host down, ❔), ⚪
+        until its host has answered."""
+        if r.archived:
+            return "📦"
+        if r.connected:
+            return r.state
+        diag = self.diagnoses.get(r.id)
+        return diag.icon if diag is not None else "⚪"
+
+    def _diagnose_if_old(self, sid: str, every: float) -> None:
+        """Ask *sid*'s host why it is ⚪, unless it was asked less than *every* s ago."""
+        diag = self.diagnoses.get(sid)
+        if self.restarter is None or sid in self.diagnosing or sid in self.starting:
+            return
+        if diag is None or (datetime.now() - diag.at).total_seconds() > every:
+            self.diagnosing.add(sid)
+            self._ask_host(sid)
 
     def _row(self, sid: str | None) -> SessionRow | None:
         return next((r for r in self.rows if r.id == sid), None)
@@ -457,7 +479,7 @@ class RemoteSessions(App[None]):
         ctx = "" if r.context_pct is None else f"ctx {r.context_pct}%  "
         acct = self.account_of.get(r.id)
         whose = f"{acct.label} on {acct.where}  " if acct and len(self.accounts) > 1 else ""
-        info.update(Text.assemble((f"{r.dot} {r.title}", "bold"), f"  {r.id}  {status}  {ctx}",
+        info.update(Text.assemble((f"{self._mark(r)} {r.title}", "bold"), f"  {r.id}  {status}  {ctx}",
                                   (whose, "dim"), (r.summary, "italic")))
 
     def _show_mode(self, r: SessionRow | None) -> None:
@@ -481,11 +503,8 @@ class RemoteSessions(App[None]):
         starting = r.id in self.starting
         why = ("" if self.restarter is not None else
                "\nNo fleet census in this TUI: start it where it ran.")
+        self._diagnose_if_old(r.id, DIAGNOSE_EVERY)
         diag = self.diagnoses.get(r.id)
-        if self.restarter is not None and r.id not in self.diagnosing and not starting and (
-                diag is None or (datetime.now() - diag.at).total_seconds() > DIAGNOSE_EVERY):
-            self.diagnosing.add(r.id)
-            self._ask_host(r.id)
         if diag is not None:
             found = Text(f"\n\n🔎 {diag.text()}\n(asked {diag.at:%H:%M:%S})")
         elif r.id in self.diagnosing:
@@ -501,7 +520,7 @@ class RemoteSessions(App[None]):
             ("\n\n" + self.start_notes[r.id]) if r.id in self.start_notes else ""))
         button = self.query_one("#start", Button)
         button.label = ("⏳ starting…" if starting else
-                        "🟡 still running there: not started" if alive else "▶ Start again (s)")
+                        f"{diag.icon} still running there: not started" if diag and alive else "▶ Start again (s)")
         button.disabled = starting or alive or self.restarter is None
 
     @work(thread=True, group="diagnose")
@@ -513,8 +532,14 @@ class RemoteSessions(App[None]):
     def _diagnosed(self, sid: str, diag: _diagnose.Diagnosis) -> None:
         self.diagnosing.discard(sid)
         self.diagnoses[sid] = diag
+        if (r := self._row(sid)) is not None:
+            t = self.query_one("#sessions", DataTable)
+            try:
+                t.update_cell(sid, next(iter(t.columns)), self._mark(r))
+            except KeyError:  # not listed any more
+                pass
         if sid == self.current:
-            self._show_mode(self._row(sid))
+            self._show_mode(r)
 
     def _open(self, sid: str) -> None:
         """Show *sid*'s transcript from scratch."""

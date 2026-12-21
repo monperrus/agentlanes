@@ -139,5 +139,16 @@ def test_claude_codes_own_reason_from_its_pane_leads_the_verdict() -> None:
     facts = {"procs": [{"pid": 1, "alive": True, "net": "ok", "pane": {
         "id": "%101", "dead": False, "command": "claude", "tail": PANE}}], "net": "ok"}
     head = verdict("hazelbranch", facts).headline
+    assert head.startswith("🔑 login required, alive")
     assert "its pane says: Remote Control disconnected — OAuth token unavailable" in head
     assert head.endswith("Reconnect it in its pane.")
+
+
+def test_a_dead_session_whose_last_words_were_a_login_error_needs_a_login() -> None:
+    def facts(err_at: str) -> dict[str, Any]:
+        return {"procs": [], "transcript": {
+            "file": "t", "mtime": 1.0, "last": {"type": "assistant", "timestamp": "T2"},
+            "error": {"text": "Please run /login · API Error: 401", "timestamp": err_at}}}
+    d = verdict("b", facts("T2"))
+    assert d.icon == "🔑" and not d.alive
+    assert verdict("b", facts("T1")).icon == "⏹", "an old login error, since worked again"
