@@ -731,7 +731,10 @@ class RemoteSessions(App[None]):
             if self.current == sid and self.stopped_view != sid:
                 self.load_events(sid, POLL_EVENTS)
         for delay in SENT_POLLS:
-            self.set_timer(delay, again)
+            if delay:
+                self.set_timer(delay, again)
+            else:  # a 0 s Textual timer still pending at exit raises ZeroDivisionError
+                again()
 
     def _drop_sent(self, sid: str, text: str) -> None:
         sent = self.outbox.get(sid, [])
