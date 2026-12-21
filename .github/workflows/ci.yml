@@ -1,0 +1,17 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: sudo apt-get install -y tmux
+      # ccremote is a sibling checkout locally ([tool.uv.sources]); here, from its repo
+      - run: pip install 'ccremote @ git+https://github.com/monperrus/claude-remote-control'
+      - run: pip install -e '.[dev]'
+      - run: ruff check .
+      - run: mypy ccrtui tests
+      - run: pytest -q --cov=ccrtui
