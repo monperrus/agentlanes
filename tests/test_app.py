@@ -468,6 +468,35 @@ async def test_sent_text_shows_at_once_until_the_transcript_has_it() -> None:
         await until(pilot, lambda: not outbox.display)
 
 
+async def test_slash_command_is_typed_and_leaves_the_outbox_at_once() -> None:
+    from ccrtui._tmux import Pane
+    server = FakeServer()
+    s = server.add_session("alpha")
+    typed: list[str] = []
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         panes=lambda: {s: Pane("cedar", "%3")},
+                         typer=lambda p, t: typed.append(t))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await pilot.press("m", *"/cost", "enter")
+        await until(pilot, lambda: typed == ["/cost"])
+        outbox = app.query_one("#outbox", Static)
+        await until(pilot, lambda: not outbox.display)  # /cost never reaches the transcript
+
+
+async def test_slash_command_is_not_sent_over_the_api() -> None:
+    server = FakeServer()
+    s = server.add_session("alpha")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("m", *"/compact", "enter")
+        box = app.query_one("#msg", MessageBox)
+        await until(pilot, lambda: box.text == "/compact")
+        assert any("slash command" in str(n.message) for n in app._notifications)
+        assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
+
+
 async def test_each_session_keeps_its_own_unsent_draft() -> None:
     server = FakeServer()
     a = server.add_session("a", last_event_at="2026-11-11T10:00:00Z")

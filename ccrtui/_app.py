@@ -683,6 +683,10 @@ class RemoteSessions(App[None]):
         if self.find_panes is not None:
             self._type(sid, text)
             return
+        if text.startswith("/"):  # the API lane hands it to the model as plain text
+            self._later(self._unsent, sid, text, "a slash command runs only when typed "
+                        "into its pane (--send-via tmux)")
+            return
         try:
             _api.send_user_message(self.http, self._creds(sid), sid, text,
                                    client_platform=self.platform)
@@ -707,6 +711,8 @@ class RemoteSessions(App[None]):
             detail = getattr(err, "stderr", None) or str(err)
             self._later(self._unsent, sid, text, f"tmux {pane}: {detail.strip()}")
             return
+        if text.startswith("/"):  # a local command (/cost, /context) never shows as sent
+            self._later(self._drop_sent, sid, text)
         self._later(self._poll_soon, sid)
 
     def _poll_soon(self, sid: str) -> None:

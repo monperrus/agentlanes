@@ -107,6 +107,22 @@ def test_render_user_sides() -> None:
     assert render_event(typed) == [Entry("prompt", "fix it")]
 
 
+def test_slash_command_shows_as_typed_and_its_expansion_not_at_all() -> None:
+    # as Claude Code 2.1.353 recorded `/simplify hello` typed into its pane (seen live)
+    cmd = ev("worker", {"type": "user", "origin": {"kind": "human"}, "message": {"content": (
+        "<command-message>simplify</command-message>\n<command-name>/simplify</command-name>\n"
+        "<command-args>hello</command-args>")}})
+    assert render_event(cmd) == [Entry("prompt", "/simplify hello")]
+    bare = ev("worker", {"type": "user", "message": {"content": (
+        "<command-name>/compact</command-name>\n<command-args></command-args>")}})
+    assert render_event(bare) == [Entry("prompt", "/compact")]
+    skill = ev("worker", {"type": "user", "isSynthetic": True, "message": {"content": [
+        {"type": "text", "text": "Review target: `hello`\n..."}]}})
+    assert render_event(skill) == []
+    plain = ev("worker", {"type": "user", "message": {"content": "what is <command-name>?"}})
+    assert render_event(plain) == [Entry("prompt", "what is <command-name>?")]
+
+
 def test_render_tool_round_trip() -> None:
     call = ev("worker", {"type": "assistant", "message": {"content": [
         {"type": "thinking", "thinking": "hidden"},

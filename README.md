@@ -98,6 +98,13 @@ errors, exit 3, still counts: its cards are good). A session with no
 known pane gets nothing: the TUI says so and gives your text back to the box.
 `--send-via api` posts messages on the phone's lane instead.
 
+A slash command (`/compact`, `/cost`, a skill) runs because it is typed: Claude Code
+shows it in the transcript as typed (`/simplify hello`), not the skill text it expands to;
+it leaves the `⏳` line at once, since a local command (`/cost`, `/context`) never shows as
+sent. A command that opens a dialog in the terminal (`/cost`, `/model`) leaves it open
+there. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
+model as plain text.
+
 Interrupts and permission answers always go over the API, with
 `anthropic-client-platform: web_claude_ai` (`--platform` to change; also used by
 `--send-via api`). Without it Claude Code takes them as coming from another Claude

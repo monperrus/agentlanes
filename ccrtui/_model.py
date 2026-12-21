@@ -172,6 +172,8 @@ class Entry:
 
 _XSESSION = re.compile(r'<cross-session-message[^>]*from-name="([^"]*)"[^>]*>\s*(.*?)\s*'
                        r'(?:</cross-session-message>|$)', re.DOTALL)
+_COMMAND = re.compile(r"<command-name>\s*(/[^<]*?)\s*</command-name>")
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 
 
 def _text_of(content: Any) -> str:
@@ -231,9 +233,15 @@ def _user(payload: Json, source: str, tools: dict[str, str]) -> list[Entry]:
                 n = BASH_RESULT_LINES if tools.get(b.get("tool_use_id", "")) == "Bash" else 1
                 out.append(Entry("error" if b.get("is_error") else "result", _clip(text, n)))
         return out
+    if payload.get("isSynthetic"):
+        return []  # what Claude Code adds itself: a skill's expanded text, a command's output
     text = _text_of(content)
     if not text.strip():
         return []
+    cmd = _COMMAND.search(text)
+    if cmd:  # a slash command, as Claude Code records it: shown as it was typed
+        args = _COMMAND_ARGS.search(text)
+        text = f"{cmd.group(1)} {args.group(1).strip() if args else ''}".rstrip()
     m = _XSESSION.search(text)
     if m:
         return [Entry("peer", m.group(2), who=m.group(1))]
