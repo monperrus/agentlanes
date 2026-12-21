@@ -558,27 +558,30 @@ async def test_session_without_pane_is_not_sent_and_text_comes_back() -> None:
         assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
 
 
-def test_desktop_clipboard_really_reaches_x11() -> None:
+@pytest.mark.parametrize("display, drop, read", [
+    ("DISPLAY", "WAYLAND_DISPLAY", ["xclip", "-selection", "clipboard", "-o"]),
+    ("WAYLAND_DISPLAY", "DISPLAY", ["wl-paste", "-n"]),
+])
+def test_desktop_clipboard_really_reaches_the_display(
+        monkeypatch: pytest.MonkeyPatch, display: str, drop: str, read: list[str]) -> None:
+    """Each backend alone, read back with its own tool: a Wayland session also has an X
+    DISPLAY, and what wl-copy holds need not reach xclip."""
     import os
     import shutil
     import subprocess
 
-    import pytest
-
     from ccrtui._app import desktop_clipboard
-    if not os.environ.get("DISPLAY") or not shutil.which("xclip"):
-        pytest.skip("no X display")
-    saved = subprocess.run(["xclip", "-selection", "clipboard", "-o"], check=False,
-                           capture_output=True).stdout
+    if not os.environ.get(display) or not shutil.which(read[0]):
+        pytest.skip(f"no {display}")
+    monkeypatch.delenv(drop, raising=False)
+    saved = subprocess.run(read, check=False, capture_output=True, timeout=5).stdout
     try:
         assert desktop_clipboard("ccrtui clipboard probe ✅")
-        got = subprocess.run(["xclip", "-selection", "clipboard", "-o"], check=False,
-                           capture_output=True,
-                             text=True, timeout=5).stdout
+        got = subprocess.run(read, check=False, capture_output=True, text=True,
+                             timeout=5).stdout
         assert got == "ccrtui clipboard probe ✅"
     finally:
-        subprocess.run(["xclip", "-selection", "clipboard"], input=saved, check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        desktop_clipboard(saved.decode(errors="replace"))
 
 
 def test_desktop_clipboard_without_display_says_so(monkeypatch: object) -> None:
