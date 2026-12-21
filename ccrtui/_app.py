@@ -27,7 +27,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _restart, _tmux
+from . import _diagnose, _restart, _tmux
 from ._accounts import Account
 from ._model import (
     Entry,
@@ -52,6 +52,7 @@ POLL_EVENTS = 50  # newest events fetched per poll of the open session
 # Opening a session reads older pages while its events show fewer than FILL_ENTRIES
 # transcript entries: a worker that reconnects often leaves pages of `init` events only
 FILL_ENTRIES, FILL_PAGES = 10, 20
+DIAGNOSE_EVERY = 60  # seconds a ⚪ session's diagnosis stands before its host is asked again
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
@@ -263,6 +264,9 @@ class RemoteSessions(App[None]):
         self.starting: set[str] = set()  # sessions whose start is under way
         self.stopped_view: str | None = None  # stopped session whose start button is shown
         self.start_notes: dict[str, str] = {}  # session → how its last start went
+        # Why a ⚪ session is not connected, asked of its host while its panel shows
+        self.diagnoses: dict[str, _diagnose.Diagnosis] = {}
+        self.diagnosing: set[str] = set()
         # Messages you type go into the session's tmux pane when *panes* is given (it maps
         # cse_ ids to panes, e.g. `_tmux.census`), else over the API on the phone's lane.
         self.find_panes, self.typer = panes, typer
@@ -477,14 +481,40 @@ class RemoteSessions(App[None]):
         starting = r.id in self.starting
         why = ("" if self.restarter is not None else
                "\nNo fleet census in this TUI: start it where it ran.")
+        diag = self.diagnoses.get(r.id)
+        if self.restarter is not None and r.id not in self.diagnosing and not starting and (
+                diag is None or (datetime.now() - diag.at).total_seconds() > DIAGNOSE_EVERY):
+            self.diagnosing.add(r.id)
+            self._ask_host(r.id)
+        if diag is not None:
+            found = Text(f"\n\n🔎 {diag.text()}\n(asked {diag.at:%H:%M:%S})")
+        elif r.id in self.diagnosing:
+            found = Text("\n\n🔎 asking the host it ran on why…", style="italic")
+        else:
+            found = Text("")
+        alive = diag is not None and diag.alive
         self.query_one("#stopped-text", Static).update(Text.assemble(
-            ("⏹ stopped", "bold"), ": no Claude Code process runs this session, so nothing "
-            "reads what you send. Start again resumes its conversation (claude --resume) in a "
-            "new tmux session, on the host and in the directory it ran in.", (why, "italic"),
+            ("⚪ disconnected", "bold"), ": no Claude Code process is connected to claude.ai "
+            "for this session, so nothing reads what you send. Start again resumes its "
+            "conversation (claude --resume) in a new tmux session, on the host and in the "
+            "directory it ran in.", (why, "italic"), found,
             ("\n\n" + self.start_notes[r.id]) if r.id in self.start_notes else ""))
         button = self.query_one("#start", Button)
-        button.label = "⏳ starting…" if starting else "▶ Start again (s)"
-        button.disabled = starting or self.restarter is None
+        button.label = ("⏳ starting…" if starting else
+                        "🟡 still running there: not started" if alive else "▶ Start again (s)")
+        button.disabled = starting or alive or self.restarter is None
+
+    @work(thread=True, group="diagnose")
+    def _ask_host(self, sid: str) -> None:
+        assert self.restarter is not None
+        diag = _diagnose.diagnose(self.restarter, sid)
+        self._later(self._diagnosed, sid, diag)
+
+    def _diagnosed(self, sid: str, diag: _diagnose.Diagnosis) -> None:
+        self.diagnosing.discard(sid)
+        self.diagnoses[sid] = diag
+        if sid == self.current:
+            self._show_mode(self._row(sid))
 
     def _open(self, sid: str) -> None:
         """Show *sid*'s transcript from scratch."""
@@ -796,6 +826,10 @@ class RemoteSessions(App[None]):
         r = self._row(self.current)
         if r is None or not r.stopped or self.restarter is None or r.id in self.starting:
             return
+        if (diag := self.diagnoses.get(r.id)) is not None and diag.alive:
+            self.notify("🟡 not started: a Claude Code process still runs it; reconnect it "
+                        "in its pane", severity="warning")
+            return
         self.starting.add(r.id)
         self._show_mode(r)
         self._start(r.id, r.title)
@@ -828,6 +862,7 @@ class RemoteSessions(App[None]):
     def _started(self, sid: str, ok: bool, note: str) -> None:
         """Say how the start went, and keep it on the session's stopped panel."""
         self.starting.discard(sid)
+        self.diagnoses.pop(sid, None)  # ask its host again
         for acct in self.accounts:  # an account uuid the script names → its label
             if acct.uuid:
                 note = note.replace(acct.uuid, f"{acct.label} ({acct.uuid[:8]})")

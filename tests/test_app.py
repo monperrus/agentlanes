@@ -582,7 +582,7 @@ async def test_stopped_session_shows_a_start_button_not_its_transcript(tmp_path:
         await asyncio.sleep(0.5)  # a few polls
         assert not visible(app, "#log") and not visible(app, "#msg")
         assert "old words" not in log_text(app)
-        assert "stopped" in str(app.query_one("#stopped-text", Static).render())
+        assert "⚪ disconnected" in str(app.query_one("#stopped-text", Static).render())
 
         await pilot.press("tab")
         assert isinstance(app.focused, Button), "Tab goes to the button, not a hidden box"
@@ -598,6 +598,29 @@ async def test_stopped_session_shows_a_start_button_not_its_transcript(tmp_path:
         server.sessions[s].extra["connection_status"] = "connected"  # it runs again
         await until(pilot, lambda: "old words" in log_text(app))
         assert visible(app, "#log") and visible(app, "#msg") and not visible(app, "#stopped")
+
+
+async def test_a_disconnected_session_still_running_on_its_host_is_not_started(
+        tmp_path: Path) -> None:
+    import json
+    server = FakeServer()
+    s = server.add_session("emotions", connection_status="disconnected")
+    facts = {"procs": [{"pid": 4242, "alive": True, "status": "idle", "version": "2.1",
+                        "updatedAt": 1797800000000}], "transcript": None, "net": "ok"}
+    fleet = FakeFleet(tmp_path, {"pane_current_command": json.dumps(facts),
+                                 s: "f11e\t/home/m/emo\n"})
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         restarter=fleet)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
+        text = app.query_one("#stopped-text", Static)
+        await until(pilot, lambda: "🟡 alive but disconnected" in str(text.render()))
+        assert "pid 4242" in str(text.render()) and "⚪ disconnected" in str(text.render())
+        assert app.query_one("#start", Button).disabled
+        await pilot.press("s")
+        await until(pilot, lambda: any("not started: a Claude Code process still runs it"
+                                       in str(n.message) for n in app._notifications))
+        assert fleet.started == []
 
 
 async def test_start_key_says_so_when_no_host_has_the_transcript(tmp_path: Path) -> None:

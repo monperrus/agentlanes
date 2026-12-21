@@ -40,7 +40,8 @@ only that file's account.
   Code's end-of-turn classifier, which files a turn that asks you something but also says
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
-  🟢 = a Claude Code process is attached, ⚪ = none: stopped,
+  🟢 = a Claude Code process is connected to claude.ai, ⚪ = none is (the process may
+  still run: see "Why a session is ⚪"),
   📦 = archived. The third column says whose and where: `hazelbra@willow` = the account
   (its email's local part, shown with several accounts) and the host the session runs or
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
@@ -50,8 +51,9 @@ only that file's account.
   other sessions, ⌨️ prompts typed in the terminal, Claude's text as Markdown,
   🔧 tool calls with ↳ results, ⏳ background tasks. Bash calls show the full command (a heredoc only up to its
   opening line) and 3 lines of output; other tools show one line of each.
-  A stopped (⚪, not archived) session shows no transcript and no message box, but a
-  `▶ Start again` button (see below); once it runs again, its transcript comes back.
+  A ⚪ (not archived) session shows no transcript and no message box, but why it is not
+  connected (see below) and a `▶ Start again` button; once it is connected again, its
+  transcript comes back.
 - Right, bottom: the message box. Each session keeps its own unsent draft: switch away and
   back, and what you typed for it is there again (for as long as the TUI runs).
   A sent message shows at once above the box as `⌨️ text ⏳`, until the transcript has it:
@@ -98,6 +100,28 @@ Interrupts and permission answers always go over the API, with
 `anthropic-client-platform: web_claude_ai` (`--platform` to change; also used by
 `--send-via api`). Without it Claude Code takes them as coming from another Claude
 session, not from you.
+
+## Why a session is ⚪
+
+The API's `connection_status` only says that no Remote Control link is up. While a ⚪
+session's panel shows, the TUI asks the host it ran on (found as for a start, below) and
+shows the answer, asked again every minute:
+
+- 🟡 alive but disconnected: a Claude Code process still runs it there. Claude Code keeps
+  `~/.claude*/sessions/<pid>.json` (`bridgeSessionId`, `procStart`) while it runs; the pid
+  and its start time match a live process. Claude Code's own reason leads when its pane
+  shows one (`Remote Control disconnected — OAuth token unavailable — run /login`); else
+  the host either does not reach
+  api.anthropic.com (network) or does (the link dropped, or Remote Control is off in that
+  session: `/remote-control` in its pane). Start is refused: it would be a second Claude
+  Code on the same conversation.
+- 💀 gone without a clean exit: the session file is left but its process is not (killed,
+  crashed, or the host rebooted since).
+- 🔄 the host rebooted after its last activity; ⏹ exited cleanly (no session file left).
+- 🔌 the host does not answer over ssh: asleep, off or offline; a process there may be alive.
+
+Each comes with the transcript's last entry and last API error, and the last lines of its
+tmux pane when the pane is still there.
 
 ## Starting a stopped session
 

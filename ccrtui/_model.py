@@ -85,7 +85,8 @@ class SessionRow:
 
     @property
     def stopped(self) -> bool:
-        """Not archived and no Claude Code process attached: nothing runs it."""
+        """Not archived and no Claude Code process connected to claude.ai (one may still run:
+        `_diagnose` asks its host)."""
         return not self.connected and not self.archived
 
     @property
