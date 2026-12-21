@@ -110,7 +110,8 @@ session the TUI asks the host it ran on (found as for a start, below), every 5 m
 (every minute while its panel shows), and shows the answer as its icon and in its panel:
 
 - 🔑 login required: Claude Code's own words, in its pane or as the transcript's last
-  entry, ask for `/login` (an OAuth token unavailable, a 401). Alive or not, nothing
+  entry, ask for `/login` (an OAuth token unavailable, a 401, or a `setup-token` token:
+  Remote Control takes only a full login, `claude auth login`). Alive or not, nothing
   reconnects until that host's config dir is logged in again.
 - 🟡 alive but disconnected: a Claude Code process still runs it there. Claude Code keeps
   `~/.claude*/sessions/<pid>.json` (`bridgeSessionId`, `procStart`) while it runs; the pid

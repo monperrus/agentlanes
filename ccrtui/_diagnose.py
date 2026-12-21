@@ -20,7 +20,8 @@ from typing import Any
 from . import _restart
 
 # Claude Code's words when its login no longer works (pane or API error): needs /login
-LOGIN = re.compile(r"/login|OAuth token|authentication_error|Invalid API key|not logged in",
+LOGIN = re.compile(r"/login|auth login|OAuth token|full-scope login|authentication_error|"
+                   r"Invalid API key|not logged in",
                    re.IGNORECASE)
 SSH_FAILED = 255  # ssh's exit status when it could not reach the host
 
@@ -157,7 +158,7 @@ def said_in_pane(tail: list[str]) -> str:
             break
         above.append(line)
     flat = " ".join(re.sub(r"[│╭╮╰╯─]", " ", line).strip() for line in above)
-    m = re.search(r"Remote Control (?:disconnected|failed|error)\b[^✔⏵❯]*", " ".join(flat.split()))
+    m = re.search(r"Remote Control (?:disconnected|failed|error|requires)\b[^✔⏵❯]*", " ".join(flat.split()))
     return m.group(0).strip() if m else ""
 
 

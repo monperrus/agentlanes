@@ -152,3 +152,16 @@ def test_a_dead_session_whose_last_words_were_a_login_error_needs_a_login() -> N
     d = verdict("b", facts("T2"))
     assert d.icon == "🔑" and not d.alive
     assert verdict("b", facts("T1")).icon == "⏹", "an old login error, since worked again"
+
+
+def test_a_setup_token_session_is_told_it_needs_a_full_login() -> None:
+    """What Claude Code 2.1 prints on /remote-control when run with a setup-token token."""
+    tail = ["❯ /remote-control",
+            ("  ⎿  Remote Control requires a full-scope login token. Long-lived tokens (from "
+            "claude setup-token or CLAUDE_CODE_OAUTH_TOKEN) are"),
+            ("     limited to inference-only for security reasons. Run claude auth login to use "
+            "Remote Control."), "─" * 40]
+    assert said_in_pane(tail).startswith("Remote Control requires a full-scope login token")
+    facts = {"procs": [{"pid": 1, "alive": True, "pane": {
+        "id": "%1", "dead": False, "command": "claude", "tail": tail}}], "net": "ok"}
+    assert verdict("r", facts).icon == "🔑"
