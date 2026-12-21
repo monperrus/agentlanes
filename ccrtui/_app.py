@@ -47,6 +47,7 @@ from ._model import (
 )
 
 ASK_EVENTS = 20  # newest events searched for a review_ready session's last message
+DIALOG_LINES = 25  # last lines of a closed slash-command dialog shown
 SENT_POLLS = (0.0, 1.0, 2.0, 4.0, 8.0)  # seconds after a send to read the transcript again
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
 # Opening a session reads older pages while its events show fewer than FILL_ENTRIES
@@ -249,7 +250,7 @@ class RemoteSessions(App[None]):
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
                  history: int = 100, platform: str = "web_claude_ai",
                  panes: Callable[[], dict[str, _tmux.Pane]] | None = None,
-                 typer: Callable[[_tmux.Pane, str], None] = _tmux.type_into,
+                 typer: Callable[[_tmux.Pane, str], object] = _tmux.type_into,
                  restarter: _restart.Fleet | None = None,
                  accounts: Callable[[list[Account]], list[Account]] | None = None) -> None:
         super().__init__()
@@ -706,14 +707,22 @@ class RemoteSessions(App[None]):
             self._later(self._unsent, sid, text, "no tmux pane known for this session")
             return
         try:
-            self.typer(pane, text)
+            dialog = self.typer(pane, text)
         except (OSError, subprocess.SubprocessError) as err:
             detail = getattr(err, "stderr", None) or str(err)
             self._later(self._unsent, sid, text, f"tmux {pane}: {detail.strip()}")
             return
         if text.startswith("/"):  # a local command (/cost, /context) never shows as sent
             self._later(self._drop_sent, sid, text)
+        if isinstance(dialog, str) and dialog.strip():
+            self._later(self._show_dialog, text, dialog)
         self._later(self._poll_soon, sid)
+
+    def _show_dialog(self, command: str, screen: str) -> None:
+        """What the dialog *command* opened in the pane showed, before it was closed."""
+        lines = [ln.rstrip() for ln in screen.splitlines() if ln.strip()]
+        self.notify("\n".join(lines[-DIALOG_LINES:]), title=f"{command.split()[0]} (closed)",
+                    timeout=30)
 
     def _poll_soon(self, sid: str) -> None:
         """Read *sid*'s transcript a few times soon after a send, not only at the next

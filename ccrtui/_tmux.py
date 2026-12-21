@@ -4,7 +4,8 @@ The fleet census (`agents.py list --scope operator --json`) publishes one A2A ca
 agent; a Remote Control agent's card lists both `claude-remote-control://session_<id>`
 and `tmux://<host>/<target>?pane=%N&socket=<path>`. That pair maps a `cse_<id>` session
 to its pane. The text is typed as keystrokes, then Enter, over ssh unless the pane is on
-this host: Claude Code takes it as typed in its terminal, not as a paste.
+this host: Claude Code takes it as typed in its terminal, not as a paste. A slash
+command's dialog (`/cost`) is then read off the screen and closed with Escape.
 """
 
 from __future__ import annotations
@@ -22,6 +23,10 @@ AGENTS = [str(Path.home() / "bin" / "agents.py"), "list", "--scope", "operator",
 RC_SCHEME = "claude-remote-control://session_"
 PARTIAL = 3  # agents.py exit status when some cards had errors; the JSON is complete
 CHUNK = 100 # characters per burst of keys; a 4000-character burst reads as a paste
+DIALOG_WAIT = 2.0  # seconds after a slash command before reading the pane for a dialog
+# The footer of a dialog a slash command opens (`/cost`: "esc to close", `/model`: "esc to
+# cancel", `/config`: "esc to go back"); a running turn says "esc to interrupt" instead.
+DIALOG_FOOTER = r"esc to (close|cancel|go back|exit)"
 
 
 @dataclass(frozen=True)
@@ -89,12 +94,28 @@ def type_argv(pane: Pane, text: str, here: str) -> list[str]:
                  for j in range(0, len(line), CHUNK)]
     keys += [["sleep", "0.3"], [*t, "send-keys", "-t", pane.pane, "Enter"]]
     script = " && ".join(shlex.join(c) for c in keys)
+    if text.startswith("/"):
+        script += " && " + _close_dialog(t, pane.pane)
     if pane.host == here:
         return ["sh", "-c", script]
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", pane.host, script]
 
 
-def type_into(pane: Pane, text: str) -> None:
-    """Raises OSError / CalledProcessError / TimeoutExpired when the text did not get there."""
-    subprocess.run(type_argv(pane, text, socket.gethostname()), stdin=subprocess.DEVNULL,
-                   capture_output=True, text=True, check=True, timeout=120)
+def _close_dialog(t: list[str], pane: str) -> str:
+    """Shell that, if the pane now shows a dialog (its last line is a DIALOG_FOOTER),
+    prints the screen and closes the dialog with Escape: left open, it would take the
+    next message's keys. Never Escape otherwise: on a running turn it interrupts."""
+    cap = shlex.join([*t, "capture-pane", "-p", "-t", pane])
+    esc = shlex.join([*t, "send-keys", "-t", pane, "Escape"])
+    return (f"sleep {DIALOG_WAIT} && s=$({cap}) && "
+            "if printf '%s\\n' \"$s\" | grep -v '^[[:space:]]*$' | tail -n 1 | "
+            f"grep -qiE {shlex.quote(DIALOG_FOOTER)}; "
+            f"then {esc} && printf '%s\\n' \"$s\"; fi")
+
+
+def type_into(pane: Pane, text: str) -> str:
+    """The screen of the dialog a slash command opened and that was closed, else "".
+    Raises OSError / CalledProcessError / TimeoutExpired when the text did not get there."""
+    r = subprocess.run(type_argv(pane, text, socket.gethostname()), stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, check=True, timeout=120)
+    return r.stdout

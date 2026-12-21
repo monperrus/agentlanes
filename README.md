@@ -101,8 +101,11 @@ known pane gets nothing: the TUI says so and gives your text back to the box.
 A slash command (`/compact`, `/cost`, a skill) runs because it is typed: Claude Code
 shows it in the transcript as typed (`/simplify hello`), not the skill text it expands to;
 it leaves the `⏳` line at once, since a local command (`/cost`, `/context`) never shows as
-sent. A command that opens a dialog in the terminal (`/cost`, `/model`) leaves it open
-there. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
+sent. A command that opens a dialog in the terminal (`/cost`, `/model`, `/config`) gets
+it closed with Esc 2 s later, so your next message does not land in it; what the dialog
+showed pops up in the TUI for 30 s. Esc goes only when the pane's last line is a dialog's
+footer (`esc to close`, `cancel`, `go back`, `exit`), never on a running turn's
+`esc to interrupt`. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
 model as plain text.
 
 Interrupts and permission answers always go over the API, with

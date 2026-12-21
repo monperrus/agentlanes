@@ -484,6 +484,20 @@ async def test_slash_command_is_typed_and_leaves_the_outbox_at_once() -> None:
         await until(pilot, lambda: not outbox.display)  # /cost never reaches the transcript
 
 
+async def test_closed_dialog_of_a_slash_command_is_shown() -> None:
+    from ccrtui._tmux import Pane
+    server = FakeServer()
+    s = server.add_session("alpha")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         panes=lambda: {s: Pane("cedar", "%3")},
+                         typer=lambda p, t: "\n  Cost  $1.23\n\n  esc to close\n")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await pilot.press("m", *"/cost", "enter")
+        await until(pilot, lambda: any("$1.23" in str(n.message) and "/cost" in n.title
+                                       for n in app._notifications))
+
+
 async def test_slash_command_is_not_sent_over_the_api() -> None:
     server = FakeServer()
     s = server.add_session("alpha")

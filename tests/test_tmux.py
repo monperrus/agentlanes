@@ -108,3 +108,36 @@ def test_census_that_failed_raises() -> None:
     cmd = ["python3", "-c", f"import json, sys; print(json.dumps({CARDS})); sys.exit(1)"]
     with pytest.raises(subprocess.CalledProcessError):
         census(cmd)
+
+
+def _after_slash(tmp_path: object, footer: str) -> tuple[str, bytes]:
+    """Type `/x` into a private pane whose screen ends with *footer*: what type_argv
+    printed, and every byte the pane received."""
+    import time
+    out = f"{tmp_path}/got"
+    t, pane = _private_tmux(tmp_path, f"stty raw -echo; printf 'dialog body\\r\\n{footer}'; "
+                                      f"exec cat > {out}")
+    try:
+        r = subprocess.run(type_argv(Pane("here", pane, f"{tmp_path}/s"), "/x", "here"),
+                           capture_output=True, text=True, check=True)
+        time.sleep(0.3)  # the pane's `cat` writes what it got
+        return r.stdout, Path(out).read_bytes()
+    finally:
+        subprocess.run([*t, "kill-server"], check=False)
+
+
+def test_slash_command_dialog_is_shown_then_closed_with_escape(tmp_path: object) -> None:
+    printed, got = _after_slash(tmp_path, "↑/↓ to navigate · enter to save · Esc to cancel")
+    assert "dialog body" in printed
+    assert got == b"/x\r\x1b"
+
+
+def test_running_turn_is_never_escaped(tmp_path: object) -> None:
+    printed, got = _after_slash(tmp_path, "⏵⏵ bypass permissions on · esc to interrupt")
+    assert printed == ""
+    assert got == b"/x\r"
+
+
+def test_only_slash_commands_look_for_a_dialog() -> None:
+    assert "capture-pane" not in type_argv(Pane("h", "%1"), "hi /cost", "h")[2]
+    assert "capture-pane" in type_argv(Pane("h", "%1"), "/cost", "h")[2]
