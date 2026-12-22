@@ -61,12 +61,8 @@ only that file's account.
   A sent message shows at once above the box as `⌨️ text ⏳`, until the transcript has it:
   a prompt typed into the tmux pane reaches the API several seconds after Enter, so the
   transcript is read again 0, 1, 2, 4 and 8 s after a send.
-- Under the message box, always: `🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%) · 16 compactions`
-  = model, Claude Code version, context size and how often the context was compacted. The
-  first three come with the session list (last known values for a ⚪ session). The API has no
-  compaction count: the session's whole history is read once for its `compact_boundary`
-  events, in the background, and `≥` marks the count until that ends (about 0.5 s per 500
-  events, so half a minute or more for a session of 30,000).
+- Under the message box, always: `🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%)` = model, Claude
+  Code version and context size, from the session list (last known values for a ⚪ session).
 
 ## Keys
 

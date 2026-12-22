@@ -73,7 +73,6 @@ class SessionRow:
     cc_version: str = ""  # Claude Code's version, `2.1.354`; "" when unknown
     context_used: int = 0  # tokens
     context_max: int = 0  # tokens; 0 when unknown
-    last_compaction: str = ""  # uuid of its newest compact_boundary event; "" if none known
 
     @property
     def where(self) -> str:
@@ -120,7 +119,6 @@ def session_row(d: Json) -> SessionRow:
         cc_version=meta.get("container_cc_version") or "",
         context_used=int(usage.get("used_tokens") or 0),
         context_max=int(usage.get("max_tokens") or 0),
-        last_compaction=usage.get("after_boundary") or "",
     )
 
 
@@ -131,20 +129,9 @@ def tokens(n: int) -> str:
     return f"{n / 1000:.0f}k" if n < 999_500 else f"{round(n / 1e6, 1):g}M"
 
 
-def compaction_ids(events: list[Json]) -> set[str]:
-    """uuids of the compactions among *events*: Claude Code sends one `compact_boundary`
-    each time it replaces a full context by its summary."""
-    out = set()
-    for ev in events:
-        p = ev.get("payload") or {}
-        if p.get("type") == "system" and p.get("subtype") == "compact_boundary":
-            out.add(str(p.get("uuid") or seq(ev)))
-    return out
-
-
-def footer(r: SessionRow, compactions: int, counted: bool) -> str:
-    """The line under the message box: model, Claude Code version, context size and
-    compactions (`≥` until the whole history is *counted*). What is unknown is left out."""
+def footer(r: SessionRow) -> str:
+    """The line under the message box: model, Claude Code version, context size. What is
+    unknown is left out."""
     parts = []
     if r.model:
         parts.append(f"🧠 {r.model.removeprefix('claude-')}")
@@ -152,8 +139,6 @@ def footer(r: SessionRow, compactions: int, counted: bool) -> str:
         parts.append(f"CC {r.cc_version}")
     if r.context_max:
         parts.append(f"ctx {tokens(r.context_used)}/{tokens(r.context_max)} ({r.context_pct}%)")
-    n = max(compactions, 1 if r.last_compaction else 0)
-    parts.append(f"{'' if counted else '≥'}{n} compaction{'' if n == 1 else 's'}")
     return " · ".join(parts)
 
 

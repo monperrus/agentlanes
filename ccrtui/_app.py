@@ -8,7 +8,6 @@ import os
 import subprocess
 import webbrowser
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -27,7 +26,6 @@ from textual.screen import ModalScreen
 from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Input, Label, RichLog, Static, TextArea
-from textual.worker import get_current_worker
 
 from . import _diagnose, _restart, _tmux
 from ._accounts import Account
@@ -40,7 +38,6 @@ from ._model import (
     allow,
     answer_for,
     asks_you,
-    compaction_ids,
     deny,
     footer,
     last_assistant_text,
@@ -53,7 +50,6 @@ from ._model import (
 ASK_EVENTS = 20  # newest events searched for a review_ready session's last message
 DIALOG_LINES = 25  # last lines of a closed slash-command dialog shown
 SENT_POLLS = (0.0, 1.0, 2.0, 4.0, 8.0)  # seconds after a send to read the transcript again
-COUNT_EVENTS = 500  # page size when a whole history is read for its compactions
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
 # Opening a session reads older pages while its events show fewer than FILL_ENTRIES
 # transcript entries: a worker that reconnects often leaves pages of `init` events only
@@ -151,17 +147,6 @@ class MessageBox(TextArea):
             self.insert("\n")
         else:
             await super()._on_key(event)
-
-
-@dataclass
-class Compactions:
-    """The compactions found in a session's history, and how much of it was read."""
-
-    ids: set[str] = field(default_factory=set)
-    top: int = 0  # newest sequence number read; 0 before the first read
-    cursor: str | None = None  # of the next older page, until `done`
-    done: bool = False  # read to its beginning
-    seen: str = ""  # the API's newest compaction when it was last read
 
 
 class AskScreen(ModalScreen[dict[str, str] | None]):
@@ -299,8 +284,6 @@ class RemoteSessions(App[None]):
         self.current: str | None = None  # session whose transcript is shown
         self.drafts: dict[str, str] = {}  # session → unsent text typed for it
         self.outbox: dict[str, list[str]] = {}  # session → sent texts its transcript lacks yet
-        self.compactions: dict[str, Compactions] = {}  # session → those found in its history
-        self.counting: str | None = None  # session whose history is being read for them
         self.last_seq = 0
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
         self.tools: dict[str, str] = {}  # tool_use id → tool name, in `current`'s transcript
@@ -504,73 +487,7 @@ class RemoteSessions(App[None]):
                                   (whose, "dim"), (r.summary, "italic")))
 
     def _show_meter(self, r: SessionRow | None) -> None:
-        """The line under the message box. Starts counting *r*'s compactions when its
-        history was not read to the end yet, or the API reports one newer than that."""
-        meter = self.query_one("#meter", Static)
-        if r is None:
-            meter.update("")
-            return
-        c = self.compactions.setdefault(r.id, Compactions())
-        fresh = c.done and r.last_compaction in (c.seen, *c.ids)
-        if not fresh and self.counting != r.id:
-            self.counting = r.id
-            self._count_compactions(r.id, r.last_compaction, c)
-        meter.update(Text(footer(r, len(c.ids), c.done)))
-
-    @work(thread=True, exclusive=True, group="compactions")
-    def _count_compactions(self, sid: str, newest: str, c: Compactions) -> None:
-        """Read *sid*'s history for compactions: what is new since the last read, then the
-        older pages not read yet. Left for another session, it resumes where it stopped."""
-        worker = get_current_worker()
-
-        def page(cursor: str | None) -> tuple[list[Json], str | None] | None:
-            if worker.is_cancelled:
-                return None
-            evs, after = _api.events_page(self.http, self._creds(sid), sid, COUNT_EVENTS,
-                                          "desc", cursor)
-            if worker.is_cancelled:
-                return None
-            c.ids |= compaction_ids(evs)
-            self._later(self._counted, sid)
-            return evs, after
-
-        try:
-            top, cursor = 0, None
-            while True:
-                got = page(cursor)
-                if got is None:
-                    return
-                evs, cursor = got
-                top = max([top, *map(seq, evs)])
-                if cursor is None:
-                    c.done = True
-                    break
-                if not c.top:  # first read: the older pages follow below
-                    c.cursor = cursor
-                    break
-                if min(map(seq, evs), default=0) <= c.top:
-                    break
-            c.top = max(c.top, top)
-            while not c.done:
-                got = page(c.cursor)
-                if got is None:
-                    return
-                c.cursor = got[1]
-                c.done = c.cursor is None
-            c.seen = newest
-        except (ApiError, httpx.HTTPError):  # load_events says it; the next poll retries
-            if not c.done:
-                c.top, c.cursor = 0, None  # the cursor may be what failed
-        finally:
-            self._later(self._counted, sid, True)
-
-    def _counted(self, sid: str, ended: bool = False) -> None:
-        if ended and self.counting == sid:
-            self.counting = None
-        r = self._row(sid)
-        if r is not None and sid == self.current:
-            c = self.compactions[sid]
-            self.query_one("#meter", Static).update(Text(footer(r, len(c.ids), c.done)))
+        self.query_one("#meter", Static).update(Text(footer(r) if r is not None else ""))
 
     def _show_mode(self, r: SessionRow | None) -> None:
         """A stopped session shows no transcript and no message box, but a button to start

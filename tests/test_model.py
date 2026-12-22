@@ -240,12 +240,9 @@ def test_every_bucket_has_an_emoji() -> None:
 def test_footer_line() -> None:
     d = {"id": "s", "config": {"model": "claude-opus-5-5"}, "external_metadata": {
         "model": "claude-opus-5-6", "container_cc_version": "2.1.354",
-        "context_usage": {"used_tokens": 88983, "max_tokens": 1000000, "after_boundary": "u"}}}
-    r = _model.session_row(d)
-    assert _model.footer(r, 16, True) == (
-        "🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%) · 16 compactions")
-    assert _model.footer(r, 0, False).endswith("· ≥1 compaction"), "the API names one"
-    assert _model.footer(_model.session_row({"id": "s"}), 0, True) == "0 compactions"
+        "context_usage": {"used_tokens": 88983, "max_tokens": 1000000}}}
+    assert _model.footer(_model.session_row(d)) == "🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%)"
+    assert _model.footer(_model.session_row({"id": "s"})) == ""
 
 
 def test_tokens() -> None:
