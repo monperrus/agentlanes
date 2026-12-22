@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
+from ccrtui import _model
 from ccrtui._model import (
     Entry,
     age,
@@ -234,3 +235,19 @@ def test_every_bucket_has_an_emoji() -> None:
     assert [(r.id, r.state) for r in rows] == [
         ("", "❔"), ("something_new", "❔"), ("blocked", "❓"), ("failed", "❌"),
         ("review_ready", "⏳"), ("working", "⚙️"), ("completed", "✅")]
+
+
+def test_footer_line() -> None:
+    d = {"id": "s", "config": {"model": "claude-opus-5-5"}, "external_metadata": {
+        "model": "claude-opus-5-6", "container_cc_version": "2.1.354",
+        "context_usage": {"used_tokens": 88983, "max_tokens": 1000000, "after_boundary": "u"}}}
+    r = _model.session_row(d)
+    assert _model.footer(r, 16, True) == (
+        "🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%) · 16 compactions")
+    assert _model.footer(r, 0, False).endswith("· ≥1 compaction"), "the API names one"
+    assert _model.footer(_model.session_row({"id": "s"}), 0, True) == "0 compactions"
+
+
+def test_tokens() -> None:
+    assert [_model.tokens(n) for n in (0, 999, 1000, 999_499, 999_500, 1_240_000)] == [
+        "0", "999", "1k", "999k", "1M", "1.2M"]

@@ -312,7 +312,8 @@ async def test_session_columns_age_and_idle_no_status() -> None:
         assert int(cells[3][:-1]) == int(cells[4][:-1]) + 1  # created a day before last event
         assert table.region.width <= 64, "no status column: narrow list"
         info = str(app.query_one("#info", Static).render())
-        assert "ctx 25%" in info and "Q9.9?" in info
+        assert "ctx" not in info and "Q9.9?" in info, "context size: under the message box"
+        assert "ctx 1/4 (25%)" in str(app.query_one("#meter", Static).render())
 
 
 async def test_select_transcript_with_mouse_and_copy() -> None:
@@ -863,3 +864,52 @@ def test_tool_call_and_result_have_different_colors() -> None:
     call = render_entry(Entry("tool", "ls", who="Bash"))
     result = render_entry(Entry("result", "file.txt"))
     assert call.spans[0].style != result.spans[0].style  # type: ignore[union-attr]
+
+
+def compact(server: FakeServer, sid: str, uuid: str) -> None:
+    server.worker_send(sid, {"type": "system", "subtype": "compact_boundary", "uuid": uuid})
+    server.sessions[sid].extra["external_metadata"]["context_usage"]["after_boundary"] = uuid
+
+
+async def test_footer_under_the_message_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model, version, context and compactions of the whole history (several pages), then
+    those that come later, also while another session is shown."""
+    monkeypatch.setattr("ccrtui._app.COUNT_EVENTS", 3)
+    server = FakeServer()
+    other = server.add_session("other", last_event_at="2026-11-10T10:00:00Z")
+    s = server.add_session("long", last_event_at="2026-11-11T10:00:00Z", external_metadata={
+        "model": "claude-opus-5-6", "container_cc_version": "2.1.354",
+        "context_usage": {"used_tokens": 89000, "max_tokens": 1000000}})
+    for i in range(10):
+        server.worker_send(s, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": f"m{i}"}]}})
+        if i in (0, 8):
+            compact(server, s, f"c{i}")
+    app = make(server)
+
+    def meter() -> str:
+        return str(app.query_one("#meter", Static).render())
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: meter() == (
+            "🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%) · 2 compactions"))
+        assert app.query_one("#meter").region.y == app.query_one("#msg").region.bottom
+        assert app.query_one("#meter").region.height == 1
+        compact(server, s, "c-live")
+        await until(pilot, lambda: meter().endswith("· 3 compactions"))
+        await pilot.press("down")
+        await until(pilot, lambda: app.current == other and meter() == "0 compactions")
+        compact(server, s, "c-away")
+        await pilot.press("up")
+        await until(pilot, lambda: meter().endswith("· 4 compactions"))
+
+
+async def test_footer_of_a_stopped_session() -> None:
+    server = FakeServer()
+    s = server.add_session("s", connection_status="disconnected",
+                           external_metadata={"container_cc_version": "2.1.300"})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s and str(
+            app.query_one("#meter", Static).render()) == "CC 2.1.300 · 0 compactions")
+        assert app.query_one("#meter").region.height == 1
