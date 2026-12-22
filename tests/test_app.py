@@ -49,7 +49,7 @@ def log_text(app: RemoteSessions) -> str:
     return "\n".join(line.text for line in app.query_one("#log", RichLog).lines)
 
 
-async def test_list_transcript_send_interrupt_archive() -> None:
+async def test_list_transcript_send_interrupt_archive(tmp_path: Path) -> None:
     server = FakeServer()
     a = server.add_session("alpha", status_bucket="completed",
                            last_event_at="2026-11-10T10:00:00Z")
@@ -58,6 +58,8 @@ async def test_list_transcript_send_interrupt_archive() -> None:
     server.worker_send(b, {"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Which branch?"}]}})
     app = make(server)
+    app.restarter = FakeFleet(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}',
+                                         a: "f11e\t/home/m/a\n"})
     async with app.run_test(size=(120, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 2)
@@ -88,6 +90,47 @@ async def test_list_transcript_send_interrupt_archive() -> None:
         await pilot.press("x")
         await until(pilot, lambda: server.sessions[a].status == "archived")
         await until(pilot, lambda: [r.id for r in app.rows] == [b])
+        assert any("archived: ended pid 42 on ash" in str(n.message)
+                   for n in app._notifications)
+
+
+@pytest.mark.parametrize("found", [
+    None,  # no access to the hosts
+    {},  # connected, yet its transcript is nowhere
+    {"SIGTERM": '{"ended": [], "left": [42]}'}])
+async def test_a_session_whose_process_may_still_run_is_not_archived(
+        tmp_path: Path, found: dict[str, str] | None) -> None:
+    server = FakeServer()
+    s = server.add_session("emotions")
+    app = make(server)
+    if found is not None:
+        app.restarter = FakeFleet(tmp_path, {**found, **({s: "f11e\t/r\n"} if found else {})})
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("x")
+        await until(pilot, lambda: any("emotions not archived" in str(n.message)
+                                       for n in app._notifications))
+        assert server.sessions[s].status != "archived"
+
+
+async def test_archiving_ends_the_process_first(tmp_path: Path) -> None:
+    server = FakeServer()
+    s = server.add_session("emotions")
+    seen: list[str] = []
+
+    class Watching(FakeFleet):
+        def _run(self, argv: list[str]) -> str:
+            if "SIGTERM" in argv[-1]:
+                seen.append(server.sessions[s].status)
+            return super()._run(argv)
+
+    app = make(server)
+    app.restarter = Watching(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}', s: "f\t/r\n"})
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("x")
+        await until(pilot, lambda: server.sessions[s].status == "archived")
+    assert seen and "archived" not in seen
 
 
 async def test_rename_and_archived_view() -> None:

@@ -27,7 +27,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _diagnose, _restart, _tmux
+from . import _diagnose, _restart, _terminate, _tmux
 from ._accounts import Account
 from ._model import (
     Entry,
@@ -823,23 +823,39 @@ class RemoteSessions(App[None]):
         self.action_refresh()
 
     def action_archive(self) -> None:
-        """No confirmation: `x` in the archived view undoes it."""
+        """No confirmation: `x` in the archived view, then `s`, undoes it."""
         r = self._row(self.current)
-        if r is not None:
-            self._archive(r.id, r.archived)
+        if r is None:
+            return
+        if not r.archived:
+            self.notify("⏳ ending its Claude Code process, then archiving")
+        self._archive(r)
 
     @work(thread=True, group="send")
-    def _archive(self, sid: str, restore: bool) -> None:
+    def _archive(self, r: SessionRow) -> None:
+        """Archive *r* once its process is gone, or restore it. Archiving alone leaves the
+        process running unseen, so a process that may still run keeps its session here."""
+        sid, done = r.id, "♻️ restored"
         try:
-            if restore:
+            if r.archived:
                 _api.unarchive_session(self.http, self._creds(sid), sid)
             else:
+                if self.restarter is None:
+                    raise _terminate.NotTerminated("no access to the hosts")
+                done = f"📦 archived: {_terminate.terminate(self.restarter, sid, r.connected)}"
                 _api.archive_session(self.http, self._creds(sid), sid)
+        except _terminate.NotTerminated as err:
+            self._later(self._not_archived, r.title, str(err))
+            return
         except (ApiError, httpx.HTTPError) as err:
             self._later(self._fail, err)
             return
-        self._later(self.notify, "📦 archived" if not restore else "♻️ restored")
+        self._later(self.notify, done)
         self._later(self.action_refresh)
+
+    def _not_archived(self, title: str, why: str) -> None:
+        self.notify(f"❌ {title} not archived, its process may still run: {why}"[:300],
+                    severity="error")
 
     def action_rename(self) -> None:
         r = self._row(self.current)

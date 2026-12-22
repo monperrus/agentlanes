@@ -69,8 +69,13 @@ only that file's account.
 `y` allow (or answer a question) · `n` deny, with an optional reason for Claude ·
 `s` start a stopped session again (or `Tab`, `Enter` on the button) ·
 `↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list · `i` interrupt ·
-`e` rename · `x` archive (or restore in the archived view) · `a` toggle archived view ·
+`e` rename · `x` end its Claude Code process, then archive (or restore in the archived view) · `a` toggle archived view ·
 `o` open on claude.ai · `r` refresh · `q` quit
+
+`x` ends the process on its host (SIGTERM, then SIGKILL after 15 s) before it archives: archiving
+alone only cuts the Remote Control link, and the process would go on working unseen. If the
+process may still run (host down, or connected but not found), the session is not archived and
+a message says why. To undo it: `a`, `x` (restore), then `s` (start again).
 
 Copy: drag the mouse over the transcript, `Ctrl+C` copies the selection and says
 `📋 copied N characters`. It goes to the desktop clipboard (wl-copy, xclip or xsel, when
