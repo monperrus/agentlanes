@@ -5,6 +5,7 @@ calls and tmux typing run in worker threads."""
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import webbrowser
 from collections.abc import Callable
@@ -27,7 +28,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import Button, DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _diagnose, _restart, _terminate, _tmux
+from . import _diagnose, _restart, _terminate, _tmux, _unattached
 from ._accounts import Account
 from ._model import (
     Entry,
@@ -57,6 +58,7 @@ FILL_ENTRIES, FILL_PAGES = 10, 20
 DIAGNOSE_EVERY = 60  # seconds a shown ⚪ session's diagnosis stands before its host is asked again
 LIST_DIAGNOSE_EVERY = 300  # same, for the ⚪ sessions of the list, whose icon it gives
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
+LOOK_EVERY = 60  # seconds between looks at the pane of a session not on Remote Control
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
 
@@ -276,6 +278,12 @@ class RemoteSessions(App[None]):
         self.find_panes, self.typer = panes, typer
         self.desktop_clipboard: Callable[[str], bool] = desktop_clipboard
         self.panes: dict[str, _tmux.Pane] = {}
+        # Live sessions not on Remote Control, and what their panes showed when last looked at
+        self.unattached: dict[str, _unattached.Unattached] = {}
+        self.views: dict[str, _unattached.View] = {}
+        self.looked: dict[str, datetime] = {}
+        self.looking: set[str] = set()
+        self.look_errors: dict[str, str] = {}
         self.platform = platform  # anthropic-client-platform: Claude Code takes us for a person
         self.http = http
         self.interval, self.history = interval, history
@@ -422,6 +430,9 @@ class RemoteSessions(App[None]):
         return out
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
+        if not self.show_archived:  # first: claude.ai and the phone do not show them
+            rows = [_unattached.row(u, v) for u in self.unattached.values()
+                    if not ((v := self.views.get(u.id)) and v.gone)] + rows
         for r in rows:
             if r.stopped:
                 self._diagnose_if_old(r.id, LIST_DIAGNOSE_EVERY)
@@ -549,12 +560,17 @@ class RemoteSessions(App[None]):
             self._show_mode(r)
 
     def _open(self, sid: str) -> None:
-        """Show *sid*'s transcript from scratch."""
+        """Show *sid*'s transcript from scratch (its pane's screen when it has none)."""
         self.last_seq = 0
         self.tools.clear()
         self.pending.clear()
         self._show_pending()
         self.query_one("#log", RichLog).clear()
+        if sid in self.unattached:
+            if (v := self.views.get(sid)) is not None:
+                self._show_view(sid, v)
+            self._look(sid)
+            return
         r = self._row(sid)
         if r is None or not r.stopped:
             self.load_events(sid, self.history, fill=True)
@@ -636,6 +652,72 @@ class RemoteSessions(App[None]):
         if sent:
             w.update(Text("\n".join(f"⌨️  {t}  ⏳" for t in sent), style="italic"))
 
+    def _look(self, sid: str) -> None:
+        if sid not in self.looking:
+            self.looking.add(sid)
+            self._look_at(sid)
+
+    @work(thread=True, group="look")
+    def _look_at(self, sid: str) -> None:
+        try:
+            u = self.unattached.get(sid)
+            if u is None or self.restarter is None:
+                return
+            view = _unattached.look(self.restarter, u)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+            why = (getattr(err, "stderr", None) or str(err)).strip()
+            if sid == self.current and self.look_errors.get(sid) != why:  # said once
+                self._later(self._fail, RuntimeError(f"{u.pane if u else sid}: {why}"))
+            self.look_errors[sid] = why
+            return
+        finally:
+            self.looked[sid] = datetime.now()
+            self.looking.discard(sid)
+        self.look_errors.pop(sid, None)
+        self._later(self._show_view, sid, view)
+
+    def _show_view(self, sid: str, view: _unattached.View) -> None:
+        """Keep what the pane of *sid* shows; draw it when *sid* is the current session."""
+        old, self.views[sid] = self.views.get(sid), view
+        if sid != self.current:
+            return
+        log = self.query_one("#log", RichLog)
+        if old is None or old.screen != view.screen or not log.lines:
+            log.clear()
+            for line in view.screen.splitlines():
+                # without the right border of a box or split: it would only make lines wrap
+                log.write(Text(re.sub(r"\s+│\s*$", "", line)))
+        self._show_pending()
+
+    @work(thread=True, group="send")
+    def _press(self, sid: str, key: str) -> None:
+        """Press *key* in the pane of *sid*, if it still shows the dialog you see here."""
+        u, seen = self.unattached.get(sid), self.views.get(sid)
+        if u is None or seen is None or self.restarter is None:
+            return
+        try:
+            view = _unattached.look(self.restarter, u, seen, key)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+            self._later(self._fail, RuntimeError((getattr(err, "stderr", None) or str(err)).strip()))
+            return
+        if view.alive and not view.pressed:
+            self._later(self.notify, "❌ nothing pressed: its pane shows something else now")
+        self._later(self._show_view, sid, view)
+        self._later(self.action_refresh)
+
+    def _dialog(self) -> _unattached.View | None:
+        """The view of the current session when it is an unattached one with an open dialog."""
+        view = self.views.get(self.current or "")
+        return view if view is not None and view.dialog and self.current in self.unattached else None
+
+    def _only_attached(self) -> bool:
+        """Whether the current session is on Remote Control; says so when it is not."""
+        if self.current not in self.unattached:
+            return True
+        self.notify("not on Remote Control: do this in its tmux pane "
+                    f"({self.unattached[self.current].pane})", severity="warning")
+        return False
+
     def _first_pending(self) -> Permission | None:
         return next(iter(self.pending.values()), None)
 
@@ -643,6 +725,12 @@ class RemoteSessions(App[None]):
         w = self.query_one("#pending", Static)
         perm = self._first_pending()
         w.display = perm is not None
+        if (view := self._dialog()) is not None:
+            w.display = True
+            w.update(Text.assemble(("✋ its pane asks (below): ", "bold"), "   ".join(
+                f"{n}. {label.split('  ')[0]}" for n, label in view.choices.items()),
+                ("   y = 1 when it is Yes · n = Esc · or send an option's number", "bold")))
+            return
         if perm is None:
             return
         more = f"  (+{len(self.pending) - 1} more)" if len(self.pending) > 1 else ""
@@ -655,6 +743,13 @@ class RemoteSessions(App[None]):
 
     def poll(self) -> None:
         self.action_refresh()
+        for sid in self.unattached:
+            at = self.looked.get(sid)
+            if sid == self.current or at is None \
+                    or (datetime.now() - at).total_seconds() > LOOK_EVERY:
+                self._look(sid)
+        if self.current in self.unattached:
+            return
         if self.current and self.stopped_view != self.current:
             self.load_events(self.current, POLL_EVENTS)
 
@@ -664,6 +759,14 @@ class RemoteSessions(App[None]):
     def submit(self, ev: MessageBox.Submitted) -> None:
         text = ev.value.strip()
         if not text or not self.current:
+            return
+        if (view := self._dialog()) is not None:
+            if text in view.choices:
+                ev.box.clear()
+                self._press(self.current, text)
+            else:  # typed into the dialog, its keys would pick options
+                self.notify("❌ not sent: its pane asks something; send the number of an "
+                            "option", severity="error")
             return
         ev.box.clear()
         self.drafts.pop(self.current, None)
@@ -684,6 +787,15 @@ class RemoteSessions(App[None]):
             self.panes = self.find_panes()
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             self._later(self._fail, err)
+            return
+        if self.restarter is not None:
+            self._later(self._found_unattached, dict(self.restarter.unattached))
+
+    def _found_unattached(self, found: dict[str, _unattached.Unattached]) -> None:
+        self.unattached = found
+        self.views = {k: v for k, v in self.views.items() if k in found and not v.gone}
+        if found:
+            self.poll()
 
     @work(thread=True, group="send")
     def send(self, sid: str, text: str) -> None:
@@ -706,9 +818,21 @@ class RemoteSessions(App[None]):
     def _type(self, sid: str, text: str) -> None:
         """Type *text* into *sid*'s tmux pane; never falls back to the API. A session the
         last census did not map triggers a new one before giving up."""
-        if sid not in self.panes:
+        u = self.unattached.get(sid)
+        if u is not None and self.restarter is not None:
+            try:  # a dialog may have opened since the last look: its keys would pick options
+                view = _unattached.look(self.restarter, u)
+            except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+                self._later(self._unsent, sid, text, str(err))
+                return
+            self._later(self._show_view, sid, view)
+            if view.dialog or not view.alive:
+                self._later(self._unsent, sid, text, "its pane asks something now" if view.alive
+                            else "it ended")
+                return
+        elif sid not in self.panes:
             self._load_panes()
-        pane = self.panes.get(sid)
+        pane = u.pane if u is not None else self.panes.get(sid)
         if pane is None:
             self._later(self._unsent, sid, text, "no tmux pane known for this session")
             return
@@ -717,6 +841,10 @@ class RemoteSessions(App[None]):
         except (OSError, subprocess.SubprocessError) as err:
             detail = getattr(err, "stderr", None) or str(err)
             self._later(self._unsent, sid, text, f"tmux {pane}: {detail.strip()}")
+            return
+        if u is not None:
+            self._later(self._drop_sent, sid, text)
+            self._later(self._look, sid)
             return
         if text.startswith("/"):  # a local command (/cost, /context) never shows as sent
             self._later(self._drop_sent, sid, text)
@@ -765,6 +893,10 @@ class RemoteSessions(App[None]):
         sid = self.current
         if not sid:
             return
+        if sid in self.unattached:
+            if self._dialog() is None:  # on a dialog Escape means no: that is `n`
+                self._later(self._press, sid, "Escape")
+            return
         try:
             _api.send_control_request(self.http, self._creds(sid), sid, {"subtype": "interrupt"},
                                       client_platform=self.platform)
@@ -774,6 +906,13 @@ class RemoteSessions(App[None]):
         self._later(self.notify, "⏹ interrupt sent")
 
     def action_allow(self) -> None:
+        if (view := self._dialog()) is not None and self.current is not None:
+            if view.choices.get("1", "").startswith("Yes"):
+                self._press(self.current, "1")
+            else:
+                self.notify("option 1 is not Yes: send the number of the one you want",
+                            severity="warning")
+            return
         sid, perm = self.current, self._first_pending()
         if sid is None or perm is None:
             return
@@ -788,6 +927,9 @@ class RemoteSessions(App[None]):
         self.push_screen(AskScreen(perm.questions), answered)
 
     def action_deny(self) -> None:
+        if self._dialog() is not None and self.current is not None:
+            self._press(self.current, "Escape")
+            return
         sid, perm = self.current, self._first_pending()
         if sid is None or perm is None:
             return
@@ -825,7 +967,7 @@ class RemoteSessions(App[None]):
     def action_archive(self) -> None:
         """No confirmation: `x` in the archived view, then `s`, undoes it."""
         r = self._row(self.current)
-        if r is None:
+        if r is None or not self._only_attached():
             return
         if not r.archived:
             self.notify("⏳ ending its Claude Code process, then archiving")
@@ -859,7 +1001,7 @@ class RemoteSessions(App[None]):
 
     def action_rename(self) -> None:
         r = self._row(self.current)
-        if r is None:
+        if r is None or not self._only_attached():
             return
 
         def answered(title: str | None) -> None:
@@ -930,7 +1072,7 @@ class RemoteSessions(App[None]):
         self._show_mode(self._row(self.current))
 
     def action_open_web(self) -> None:
-        if self.current:
+        if self.current and self._only_attached():
             webbrowser.open(web_url(self.current))
 
     def action_focus_input(self) -> None:

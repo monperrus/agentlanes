@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import _tmux
+from . import _tmux, _unattached
 
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) \
     / "ccremote-tui" / "origins.json"
@@ -159,6 +159,7 @@ class Fleet:
         self.cards, self.state, self.run = cards, state, run
         self.here = here or socket.gethostname()
         self.hosts: set[str] = set()
+        self.unattached: dict[str, _unattached.Unattached] = {}  # live, not on Remote Control
         self.origins: dict[str, Origin] = self._load()
 
     def _load(self) -> dict[str, Origin]:
@@ -181,6 +182,7 @@ class Fleet:
         """Run the census: remember hosts and origins, return the panes (`_tmux.census`)."""
         cards = self.cards()
         self.hosts = {h for c in cards if (h := (c.get("x-fleet") or {}).get("host"))}
+        self.unattached = _unattached.from_cards(cards)
         found = origins_from_cards(cards)
         if any(self.origins.get(k) != v for k, v in found.items()):
             self.origins.update(found)

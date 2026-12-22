@@ -1,0 +1,149 @@
+"""Live sessions that are not on Remote Control: claude.ai does not know them, so the list
+would miss them, among them a session that waits on a permission prompt and cannot be
+attached for that very reason. The fleet census finds them; their tmux pane is what the TUI
+shows of them, and where it types.
+
+LOOK runs with python3 on the host (over ssh unless it is this one). It prints the screen
+and the open dialog, and presses a key only if the dialog is still the one you saw.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shlex
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from . import _restart, _tmux
+from ._model import SessionRow
+
+PREFIX = "pane-"  # row id: pane-<host>-<pid>, where a Remote Control session has cse_…
+CHOICE = re.compile(r"^\W*(\d)\. +(\S.*)$", re.MULTILINE)  # `❯ 1. Yes`
+
+# python3 -c LOOK <pid> <local session id> <pane> <tmux socket> [<digest> <key>]
+LOOK = r'''
+import glob, hashlib, json, os, re, subprocess, sys, time
+pid, session, pane, socket = sys.argv[1:5]
+
+def tmux(*args):
+    base = ["tmux"] + (["-S", socket] if socket else [])
+    return subprocess.run(base + list(args), capture_output=True, text=True, timeout=10,
+                          check=True).stdout
+
+def record():
+    for f in glob.glob(os.path.expanduser("~") + "/.claude*/sessions/" + pid + ".json"):
+        try:
+            d = json.load(open(f))
+            start = open("/proc/" + pid + "/stat").read().rsplit(")", 1)[1].split()[19]
+        except (OSError, ValueError):
+            continue
+        if d.get("sessionId") == session and str(d.get("procStart")) == start:
+            return d
+
+def look():
+    screen = [l.rstrip() for l in tmux("capture-pane", "-p", "-t", pane).splitlines()]
+    while screen and not screen[-1]:
+        screen.pop()
+    parts = [[]]  # what stands between the full-width rules
+    for l in screen:
+        if re.match(r"\s*\u2500{8}", l):
+            parts.append([])
+        else:
+            parts[-1].append(l)
+    dialog = ""
+    for p in parts:
+        text = "\n".join(p)
+        if re.search(r"esc to (cancel|close|go back|exit)|enter to confirm", text, re.I) \
+                and re.search(r"^\W*1\. ", text, re.M):
+            dialog = text
+    return "\n".join(screen), dialog
+
+d = record()
+out = {"alive": d is not None}
+if d:
+    screen, dialog = look()
+    if len(sys.argv) > 5:
+        same = hashlib.sha1(dialog.encode()).hexdigest() == sys.argv[5]
+        out["pressed"] = same
+        if same:
+            tmux("send-keys", "-t", pane, sys.argv[6])
+            time.sleep(1)
+            screen, dialog = look()
+            d = record() or d
+    out.update(screen=screen, dialog=dialog, status=d.get("status") or "",
+               bridge=d.get("bridgeSessionId") or "", updated=d.get("updatedAt") or 0)
+print(json.dumps(out))
+'''
+
+
+@dataclass(frozen=True)
+class Unattached:
+    id: str
+    title: str
+    cwd: str
+    pid: int
+    session: str
+    pane: _tmux.Pane
+    started_at: str
+
+
+@dataclass(frozen=True)
+class View:
+    """What its host said of a session."""
+    alive: bool
+    screen: str = ""
+    dialog: str = ""
+    status: str = ""
+    bridge: str = ""
+    updated: float = 0  # epoch ms
+    pressed: bool = True
+
+    @property
+    def gone(self) -> bool:
+        """Not to be listed: it ended, or is on Remote Control now (claude.ai lists it)."""
+        return not self.alive or bool(self.bridge)
+
+    @property
+    def choices(self) -> dict[str, str]:
+        """The open dialog's numbered options: {"1": "Yes", …}."""
+        return dict(CHOICE.findall(self.dialog))
+
+
+def from_cards(cards: list[dict[str, Any]]) -> dict[str, Unattached]:
+    """The Claude Code sessions of a census that have a tmux pane but no Remote Control."""
+    out = {}
+    for c in cards:
+        x = c.get("x-fleet") or {}
+        urls = [i.get("url", "") for i in c.get("supportedInterfaces") or []]
+        pane = next((p for u in urls if (p := _tmux.pane_of(u))), None)
+        if x.get("harness") != "claude" or pane is None or not x.get("pid") \
+                or not x.get("session") or any(u.startswith(_tmux.RC_SCHEME) for u in urls):
+            continue
+        sid = f"{PREFIX}{pane.host}-{x['pid']}"
+        out[sid] = Unattached(sid, c.get("name") or sid, x.get("cwd") or "", int(x["pid"]),
+                              x["session"], pane, x.get("started_at") or "")
+    return out
+
+
+def look(fleet: _restart.Fleet, u: Unattached, seen: View | None = None, key: str = "") -> View:
+    """Ask the host for the pane's screen; with *key*, press it first if the pane still
+    shows the dialog of *seen*. Raises OSError, SubprocessError or ValueError."""
+    args = [str(u.pid), u.session, u.pane.pane, u.pane.socket]
+    if key:
+        args += [hashlib.sha1((seen.dialog if seen else "").encode()).hexdigest(), key]
+    said = json.loads(fleet.run(_restart.on_host(
+        u.pane.host, shlex.join(["python3", "-c", LOOK, *args]), fleet.here)))
+    return View(**said)
+
+
+def row(u: Unattached, v: View | None) -> SessionRow:
+    updated = datetime.fromtimestamp(v.updated / 1000, UTC).isoformat() if v and v.updated else ""
+    return SessionRow(
+        id=u.id, title=u.title, connected=True, archived=False,
+        worker_status="" if v is None else "requires_action" if v.dialog
+        else "running" if v.status == "busy" else "idle",
+        bucket="completed" if v else "", summary="not on Remote Control: this is its tmux pane",
+        last_event_at=updated, context_pct=None, created_at=u.started_at, host=u.pane.host)

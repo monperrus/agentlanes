@@ -47,6 +47,12 @@ only that file's account.
   every 5 minutes). 📦 = archived. The third column says whose and where: `hazelbra@willow` = the account
   (its email's local part, shown with several accounts) and the host the session runs or
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
+  Live sessions that are not on Remote Control come first (the census finds them; claude.ai
+  and the phone do not show them): the right side is then their tmux screen. When it asks
+  something (✋), `y` picks option 1 if that is Yes, `n` presses Esc, and sending a number
+  picks that option; nothing is pressed if the pane shows another prompt by then. Messages
+  are typed into the pane, `/remote-control` too, which attaches the session. Archive, rename
+  and open need Remote Control. Not listed with `--send-via api`, which runs no census.
 - Right, top: the highlighted session's state, account (with several) and its
   `post_turn_summary`.
 - Right, below: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
