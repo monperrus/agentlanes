@@ -76,7 +76,9 @@ only that file's account.
 
 `y` allow (or answer a question) · `n` deny, with an optional reason for Claude ·
 `s` start a stopped session again (or `Tab`, `Enter` on the button) ·
-`↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list · `i` interrupt ·
+`↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list ·
+`PageUp`/`PageDown` scroll the transcript, from the list and the message box alike (new
+entries scroll into view only while you are at its end) · `i` interrupt ·
 `e` rename · `x` end its Claude Code process, then archive (or restore in the archived view) · `a` toggle archived view ·
 `o` open on claude.ai · `r` refresh · `q` quit
 

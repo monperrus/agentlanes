@@ -19,6 +19,7 @@ from ccrtui import RemoteSessions
 from ccrtui._accounts import Account
 from ccrtui._app import MessageBox
 from ccrtui._restart import Fleet, Origin
+from ccrtui._unattached import View
 
 
 @pytest.fixture(autouse=True)
@@ -182,6 +183,79 @@ async def test_tab_and_shift_tab_jump_between_list_and_input() -> None:
         assert isinstance(app.focused, MessageBox)
         await pilot.press("shift+tab")
         assert isinstance(app.focused, DataTable)
+
+
+async def test_page_keys_scroll_the_transcript_from_the_list_and_the_message_box() -> None:
+    server = FakeServer()
+    s = server.add_session("s", last_event_at="2026-11-11T10:00:00Z")
+    server.add_session("older", last_event_at="2026-11-10T10:00:00Z")
+
+    def say(text: str) -> None:
+        server.worker_send(s, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": text}]}})
+
+    for i in range(60):
+        say(f"line {i}")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        log = app.query_one("#log", RichLog)
+        await until(pilot, lambda: "line 59" in log_text(app))
+        await until(pilot, lambda: log.max_scroll_y > 0 and log.is_vertical_scroll_end)
+        for widget in (DataTable, MessageBox):
+            assert isinstance(app.focused, widget)
+            bottom = log.scroll_y
+            await pilot.press("pageup")
+            await until(pilot, lambda: log.scroll_y < bottom)  # noqa: B023
+            await pilot.press("pagedown")
+            await until(pilot, lambda: log.is_vertical_scroll_end)
+            assert isinstance(app.focused, widget), "the focus stays"
+            assert app.current == s, "the list cursor stays"
+            await pilot.press("tab")
+        await pilot.press("pageup")
+        await pilot.pause()
+        up = log.scroll_y
+        assert up < log.max_scroll_y
+        say("arrived meanwhile")
+        await until(pilot, lambda: "arrived meanwhile" in log_text(app))
+        await pilot.pause()
+        assert log.scroll_y == up, "a poll does not pull the reader back to the end"
+        await pilot.press("pagedown", "pagedown")
+        await until(pilot, lambda: log.is_vertical_scroll_end)
+        app.query_one("#outbox", Static).update("a\nb\nc")
+        app.query_one("#outbox", Static).display = True  # the transcript shrinks
+        await pilot.pause()
+        say("followed again")
+        await until(pilot, lambda: "followed again" in log_text(app))
+        await until(pilot, lambda: log.is_vertical_scroll_end)
+
+
+async def test_redrawing_a_pane_screen_leaves_the_reader_where_they_scrolled() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await asyncio.sleep(0.3)  # the (empty) transcript is loaded
+        log = app.query_one("#log", RichLog)
+
+        def show(last: str) -> None:
+            app._show_view(s, View(True, "\n".join([*(f"row {i}" for i in range(90)), last])))
+
+        show("one")
+        await until(pilot, lambda: log.max_scroll_y > 0 and log.is_vertical_scroll_end)
+        await pilot.press("pageup")
+        await pilot.pause()
+        up = log.scroll_y
+        assert 0 < up < log.max_scroll_y
+        for last in ("two", "three"):
+            show(last)
+            await pilot.pause()
+            await asyncio.sleep(0.2)
+            assert last in log_text(app) and log.scroll_y == up
+        await pilot.press("pagedown", "pagedown")
+        await until(pilot, lambda: log.is_vertical_scroll_end)
+        show("four\nfive")
+        await until(pilot, lambda: "five" in log_text(app) and log.is_vertical_scroll_end)
 
 
 async def test_message_box_wraps_grows_and_ctrl_j_breaks_line() -> None:

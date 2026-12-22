@@ -18,6 +18,7 @@ from rich.console import RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
 from textual import events, on, work
+from textual.actions import SkipAction
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
@@ -99,7 +100,20 @@ def render_entry(e: Entry) -> RenderableType:
 class Transcript(RichLog):
     """RichLog whose text can be selected with the mouse and copied with Ctrl+C.
     Textual's RichLog renders strips without content offsets and has no
-    `get_selection`, so a drag over it selects nothing."""
+    `get_selection`, so a drag over it selects nothing.
+
+    `following`: new entries scroll into view, until the reader scrolls up and until they
+    are back at the end. Kept as a flag, since a panel that grows above or below also
+    moves the end away from the view, without the reader having left it."""
+
+    following = True
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if new_value >= self.max_scroll_y:
+            self.following = True
+        elif new_value < old_value:
+            self.following = False
 
     def _render_line(self, y: int, scroll_x: int, width: int) -> Strip:
         line = super()._render_line(y, scroll_x, width)
@@ -249,6 +263,8 @@ class RemoteSessions(App[None]):
         Binding("escape", "focus_list", "List", show=False),
         Binding("tab", "toggle_focus", "List/message", show=False, priority=True),
         Binding("shift+tab", "toggle_focus", "List/message", show=False, priority=True),
+        Binding("pageup", "page(-1)", "Transcript up", show=False, priority=True),
+        Binding("pagedown", "page(1)", "Transcript down", show=False, priority=True),
     ]
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
@@ -559,13 +575,27 @@ class RemoteSessions(App[None]):
         if sid == self.current:
             self._show_mode(r)
 
+    def action_page(self, direction: int) -> None:
+        """PageUp / PageDown: scroll the transcript, wherever the focus is. Dialogs keep
+        their own keys. Not animated: a key press during an animation would count from
+        the position reached so far, and a held key would lose pages."""
+        if self.screen is not self.screen_stack[0]:
+            raise SkipAction
+        log = self.query_one("#log", RichLog)
+        if direction < 0:
+            log.scroll_page_up(animate=False)
+        else:
+            log.scroll_page_down(animate=False)
+
     def _open(self, sid: str) -> None:
         """Show *sid*'s transcript from scratch (its pane's screen when it has none)."""
         self.last_seq = 0
         self.tools.clear()
         self.pending.clear()
         self._show_pending()
-        self.query_one("#log", RichLog).clear()
+        log = self.query_one("#log", Transcript)
+        log.clear()
+        log.following = True
         if sid in self.unattached:
             if (v := self.views.get(sid)) is not None:
                 self._show_view(sid, v)
@@ -619,7 +649,8 @@ class RemoteSessions(App[None]):
     def _append(self, sid: str, events: list[dict[str, Any]]) -> None:
         if sid != self.current:  # the user moved on while we fetched
             return
-        log = self.query_one("#log", RichLog)
+        log = self.query_one("#log", Transcript)
+        follow = log.following
         for ev in sorted(events, key=seq):
             if seq(ev) <= self.last_seq:
                 continue
@@ -629,8 +660,8 @@ class RemoteSessions(App[None]):
                 if entry.kind in ("prompt", "you"):
                     self._arrived(sid, entry.text)
                 if entry.kind not in ATTACHED and log.lines:
-                    log.write(Text(""))
-                log.write(render_entry(entry))
+                    log.write(Text(""), scroll_end=follow)
+                log.write(render_entry(entry), scroll_end=follow)
         self._show_pending()
 
     def _arrived(self, sid: str, text: str) -> None:
@@ -681,12 +712,16 @@ class RemoteSessions(App[None]):
         old, self.views[sid] = self.views.get(sid), view
         if sid != self.current:
             return
-        log = self.query_one("#log", RichLog)
+        log = self.query_one("#log", Transcript)
         if old is None or old.screen != view.screen or not log.lines:
+            follow, y = log.following, log.scroll_y
             log.clear()
             for line in view.screen.splitlines():
                 # without the right border of a box or split: it would only make lines wrap
-                log.write(Text(re.sub(r"\s+│\s*$", "", line)))
+                log.write(Text(re.sub(r"\s+│\s*$", "", line)), scroll_end=follow)
+            if not follow:  # the reader scrolled up: the redraw leaves them there
+                log.scroll_to(y=y, animate=False)
+                log.following = False
         self._show_pending()
 
     @work(thread=True, group="send")
