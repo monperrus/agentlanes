@@ -817,16 +817,10 @@ class RemoteSessions(App[None]):
         self.action_refresh()
 
     def action_archive(self) -> None:
+        """No confirmation: `x` in the archived view undoes it."""
         r = self._row(self.current)
-        if r is None:
-            return
-        verb = "restore" if r.archived else "archive"
-
-        def answered(ans: str | None) -> None:
-            if ans and ans.strip().lower() in ("y", "yes"):
-                self._archive(r.id, r.archived)
-
-        self.push_screen(Prompt(f"{verb} “{r.title}”? y/n"), answered)
+        if r is not None:
+            self._archive(r.id, r.archived)
 
     @work(thread=True, group="send")
     def _archive(self, sid: str, restore: bool) -> None:

@@ -85,7 +85,7 @@ async def test_list_transcript_send_interrupt_archive() -> None:
         await until(pilot, lambda: app.current == a)
         assert "Which branch?" not in log_text(app)
 
-        await pilot.press("x", "y", "enter")
+        await pilot.press("x")
         await until(pilot, lambda: server.sessions[a].status == "archived")
         await until(pilot, lambda: [r.id for r in app.rows] == [b])
 
