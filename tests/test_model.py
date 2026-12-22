@@ -126,7 +126,7 @@ def test_slash_command_shows_as_typed_and_its_expansion_not_at_all() -> None:
 
 def test_render_tool_round_trip() -> None:
     call = ev("worker", {"type": "assistant", "message": {"content": [
-        {"type": "thinking", "thinking": "hidden"},
+        {"type": "thinking", "thinking": "", "signature": "c2ln"},
         {"type": "text", "text": "Running."},
         {"type": "tool_use", "name": "Bash", "input": {"command": "make\nmake test"}}]}})
     assert render_event(call) == [Entry("assistant", "Running."),
@@ -134,6 +134,20 @@ def test_render_tool_round_trip() -> None:
     res = ev("worker", {"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": "boom"}]}})
     assert render_event(res) == [Entry("error", "boom")]
+
+
+def test_readable_thinking_is_shown_and_encrypted_thinking_is_not() -> None:
+    text = "The pins match, so the lock file is fine.\n\nNext: the tests."
+    said = ev("worker", {"type": "assistant", "message": {"content": [
+        {"type": "thinking", "thinking": f"\n{text}\n", "signature": "c2ln"},
+        {"type": "text", "text": "Running."}]}})
+    assert render_event(said) == [Entry("thinking", text), Entry("assistant", "Running.")]
+    for block in ({"type": "thinking", "thinking": "", "signature": "c2ln"},
+                  {"type": "thinking", "thinking": " \n"}, {"type": "thinking"},
+                  {"type": "thinking", "thinking": None},
+                  {"type": "redacted_thinking", "data": "c2ln"}):
+        assert render_event(ev("worker", {"type": "assistant", "message": {
+            "content": [block]}})) == []
 
 
 def bash_call(tid: str, command: str) -> dict[str, object]:

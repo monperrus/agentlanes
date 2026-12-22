@@ -51,6 +51,8 @@ only that file's account.
   `post_turn_summary`.
 - Right, below: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
   other sessions, ⌨️ prompts typed in the terminal, Claude's text as Markdown,
+  💭 its thinking where readable (progress notes, or summaries when the session's Claude Code
+  has `"showThinkingSummaries": true` in its `settings.json`; the rest is encrypted, not shown),
   🔧 tool calls with ↳ results, ⏳ background tasks. Bash calls show the full command (a heredoc only up to its
   opening line) and 3 lines of output; other tools show one line of each.
   A ⚪ (not archived) session shows no transcript and no message box, but why it is not

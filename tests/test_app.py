@@ -901,6 +901,16 @@ async def test_a_refused_start_names_accounts_by_label(tmp_path: Path) -> None:
                     in str(text.render()))
 
 
+def test_thinking_is_marked_and_dim() -> None:
+    from rich.text import Text
+
+    from ccrtui._app import render_entry
+    from ccrtui._model import Entry
+    shown = render_entry(Entry("thinking", "The pins match."))
+    assert isinstance(shown, Text) and shown.plain == "💭 The pins match."
+    assert all("dim" in str(span.style) for span in shown.spans) and shown.spans
+
+
 def test_tool_call_and_result_have_different_colors() -> None:
     from ccrtui._app import render_entry
     from ccrtui._model import Entry

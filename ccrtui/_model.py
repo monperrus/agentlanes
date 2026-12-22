@@ -190,8 +190,8 @@ def age(iso: str, now: datetime | None = None) -> str:
 
 @dataclass(frozen=True)
 class Entry:
-    """One transcript item. kind ∈ you | peer | prompt | assistant | tool | result |
-    error | task | permission | turn."""
+    """One transcript item. kind ∈ you | peer | prompt | assistant | thinking | tool |
+    result | error | task | permission | turn."""
 
     kind: str
     text: str
@@ -293,6 +293,9 @@ def render_event(ev: Json, tools: dict[str, str] | None = None) -> list[Entry]:
         for b in p.get("message", {}).get("content") or []:
             if b.get("type") == "text" and b.get("text", "").strip():
                 out.append(Entry("assistant", b["text"]))
+            elif b.get("type") == "thinking" and (b.get("thinking") or "").strip():
+                # a progress note or a summary; most blocks hold only the encrypted signature
+                out.append(Entry("thinking", b["thinking"].strip()))
             elif b.get("type") == "tool_use":
                 name = b.get("name", "")
                 if b.get("id"):
