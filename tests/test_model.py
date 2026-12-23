@@ -252,10 +252,12 @@ def test_every_bucket_has_an_emoji() -> None:
 
 
 def test_footer_line() -> None:
-    d = {"id": "s", "config": {"model": "claude-opus-5-5"}, "external_metadata": {
+    d = {"id": "s", "x_host": "willow", "config": {"model": "claude-opus-5-5"},
+         "external_metadata": {
         "model": "claude-opus-5-6", "container_cc_version": "2.1.354",
         "context_usage": {"used_tokens": 88983, "max_tokens": 1000000}}}
-    assert _model.footer(_model.session_row(d)) == "🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%)"
+    assert _model.footer(_model.session_row(d)) == (
+        "💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%)")
     assert _model.footer(_model.session_row({"id": "s"})) == ""
 
 

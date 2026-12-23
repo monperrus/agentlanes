@@ -72,7 +72,6 @@ class SessionRow:
     host: str = ""  # host it runs or last ran on, per the census; "" when unknown
     turn_ended_at: str = ""  # ISO time its last turn ended; last_event_at when unknown
     model: str = ""  # `claude-opus-5-6`; "" when unknown
-    cc_version: str = ""  # Claude Code's version, `2.1.354`; "" when unknown
     context_used: int = 0  # tokens
     context_max: int = 0  # tokens; 0 when unknown
 
@@ -118,7 +117,6 @@ def session_row(d: Json) -> SessionRow:
         host=d.get("x_host") or "",
         turn_ended_at=turn_ended_at(d),
         model=meta.get("model") or (d.get("config") or {}).get("model") or "",
-        cc_version=meta.get("container_cc_version") or "",
         context_used=int(usage.get("used_tokens") or 0),
         context_max=int(usage.get("max_tokens") or 0),
     )
@@ -132,13 +130,13 @@ def tokens(n: int) -> str:
 
 
 def footer(r: SessionRow) -> str:
-    """The line under the message box: model, Claude Code version, context size. What is
-    unknown is left out."""
+    """The line under the message box: host, model, context size. What is unknown is
+    left out."""
     parts = []
+    if r.host:
+        parts.append(f"💻 {r.host}")
     if r.model:
         parts.append(f"🧠 {r.model.removeprefix('claude-')}")
-    if r.cc_version:
-        parts.append(f"CC {r.cc_version}")
     if r.context_max:
         parts.append(f"ctx {tokens(r.context_used)}/{tokens(r.context_max)} ({r.context_pct}%)")
     return " · ".join(parts)

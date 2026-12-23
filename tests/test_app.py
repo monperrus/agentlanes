@@ -1029,13 +1029,15 @@ def test_tool_call_and_result_have_different_colors() -> None:
 
 
 async def test_footer_under_the_message_box() -> None:
+    from ccrtui._tmux import Pane
     server = FakeServer()
-    server.add_session("s", external_metadata={
+    s = server.add_session("s", external_metadata={
         "model": "claude-opus-5-6", "container_cc_version": "2.1.354",
         "context_usage": {"used_tokens": 89000, "max_tokens": 1000000}})
-    app = make(server)
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         panes=lambda: {s: Pane("cedar", "%3")})
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: str(app.query_one("#meter", Static).render()) == (
-            "🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%)"))
+            "💻 cedar · 🧠 opus-5-6 · ctx 89k/1M (9%)"))
         assert app.query_one("#meter").region.y == app.query_one("#msg").region.bottom
         assert app.query_one("#meter").region.height == 1
