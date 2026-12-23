@@ -579,9 +579,12 @@ class RemoteSessions(App[None]):
             return  # stale: the cursor moved again (e.g. list rebuilt) before we got here
         sid = ev.row_key.value
         if sid and sid != self.current:
-            self._switch(sid)
-            self._open(sid)
-            self._show_info()
+            try:
+                self._switch(sid)
+                self._open(sid)
+                self._show_info()
+            except NoMatches:  # the app is closing, its widgets are being removed
+                pass
 
     def _switch(self, sid: str | None) -> None:
         """Make *sid* current: the message box keeps each session's unsent draft."""

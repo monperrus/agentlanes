@@ -1041,3 +1041,19 @@ async def test_footer_under_the_message_box() -> None:
             "💻 cedar · 🧠 opus-5-6 · ctx 89k/1M (9%)"))
         assert app.query_one("#meter").region.y == app.query_one("#msg").region.bottom
         assert app.query_one("#meter").region.height == 1
+
+
+@pytest.mark.parametrize("gone", ["#msg", "#log", "#info", "#meter"])
+async def test_a_highlight_while_the_app_closes_is_dropped(gone: str) -> None:
+    """Closing removes the widgets one by one; a row highlight still queued then finds
+    some of them gone."""
+    server = FakeServer()
+    server.add_session("alpha", last_event_at="2026-12-07T10:00:00Z")
+    server.add_session("beta", last_event_at="2026-12-07T09:00:00Z")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: table.row_count == 2 and app.current is not None)
+        await app.query_one(gone).remove()
+        table.move_cursor(row=1)
+        await pilot.pause()
