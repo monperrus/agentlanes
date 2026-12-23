@@ -202,3 +202,14 @@ def test_the_probe_reads_the_login_state_never_the_token(tmp_path: Path) -> None
         "accessToken": "", "refreshToken": ""}}))
     assert json.loads(subprocess.run(["python3", "-c", PROBE, CSE, LOCAL, ""], env=env,
                       capture_output=True, text=True, check=True).stdout)["login"]["ok"] is False
+
+
+def test_gone_only_when_no_process_can_bring_the_session_back() -> None:
+    mine = {"pid": 1, "alive": True, "bridgeSessionId": "session_a"}
+    assert not verdict("b", {"procs": [mine], "net": "ok"}, "cse_a").gone
+    unlinked = {**mine, "bridgeSessionId": None}
+    assert not verdict("b", {"procs": [unlinked], "net": "ok"}, "cse_a").gone
+    moved = verdict("b", {"procs": [{**mine, "bridgeSessionId": "session_b"}], "net": "ok"}, "cse_a")
+    assert moved.gone and moved.alive, "resumed as another session: archived, never started twice"
+    assert verdict("b", {"procs": [{**mine, "alive": False}]}, "cse_a").gone
+    assert verdict("b", {"procs": []}, "cse_a").gone

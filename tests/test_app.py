@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import subprocess
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +15,7 @@ import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from rich.text import Text
-from textual.widgets import Button, DataTable, Input, RichLog, Static
+from textual.widgets import DataTable, Input, RichLog, Static
 
 from ccrtui import RemoteSessions
 from ccrtui._accounts import Account
@@ -24,14 +26,24 @@ from ccrtui._unattached import View
 
 @pytest.fixture(autouse=True)
 def connected_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """FakeServer sessions start disconnected, which the TUI shows as stopped (no
-    transcript): a session here runs unless its test says `connection_status=…`."""
+    """FakeServer sessions start disconnected, which the TUI does not list: a session here
+    runs unless its test says `connection_status=…`. FakeServer has no unarchive."""
     add = FakeServer.add_session
 
     def add_session(self: FakeServer, title: str, **extra: Any) -> str:
         return add(self, title, **{"connection_status": "connected", **extra})
 
     monkeypatch.setattr(FakeServer, "add_session", add_session)
+    session = FakeServer._session
+
+    def with_unarchive(self: FakeServer, req: httpx.Request, sid: str, rest: list[str],
+                       *args: Any) -> httpx.Response:
+        if rest == ["unarchive"]:
+            self.sessions[sid].status = "active"
+            return httpx.Response(200, json={})
+        return session(self, req, sid, rest, *args)
+
+    monkeypatch.setattr(FakeServer, "_session", with_unarchive)
 
 
 def make(server: FakeServer) -> RemoteSessions:
@@ -727,101 +739,145 @@ class FakeFleet(Fleet):
         return "emotions-1432"
 
 
-def visible(app: RemoteSessions, wid: str) -> bool:
-    return bool(app.query_one(wid).display)
+GONE: dict[str, Any] = {"procs": [], "transcript": None}
+ALIVE: dict[str, Any] = {"procs": [{"pid": 4242, "alive": True, "status": "idle"}], "net": "ok"}
 
 
-async def test_stopped_session_shows_a_start_button_not_its_transcript(tmp_path: Path) -> None:
+def hosts(tmp: Path, facts: dict[str, Any], *sids: str) -> FakeFleet:
+    """A fleet where *sids* ran on ash, whose probe answers *facts*."""
+    return FakeFleet(tmp, {"pane_current_command": json.dumps(facts),
+                           **{s: "f11e\t/home/m/emo\n" for s in sids}})
+
+
+def said(app: RemoteSessions, text: str) -> list[str]:
+    return [str(n.message) for n in app._notifications if text in str(n.message)]
+
+
+async def test_disconnected_sessions_are_archived_and_never_listed(tmp_path: Path) -> None:
     server = FakeServer()
-    s = server.add_session("emotions", connection_status="disconnected",
-                           last_event_at="2026-11-27T12:39:09Z")
-    server.worker_send(s, {"type": "assistant", "message": {"content": [
-        {"type": "text", "text": "old words"}]}})
-    fleet = FakeFleet(tmp_path, {s: "f11e\t/home/m/emo\n"})
-    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
-                         restarter=fleet)
+    on = server.add_session("on")
+    off = [server.add_session(t, connection_status="disconnected") for t in ("off1", "off2")]
+    app = make(server)
+    app.restarter = hosts(tmp_path, GONE, *off)
+    listed: set[str] = set()
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
-        await asyncio.sleep(0.5)  # a few polls
-        assert not visible(app, "#log") and not visible(app, "#msg")
-        assert "old words" not in log_text(app)
-        assert "⚪ disconnected" in str(app.query_one("#stopped-text", Static).render())
-
-        await pilot.press("tab")
-        assert isinstance(app.focused, Button), "Tab goes to the button, not a hidden box"
-        await pilot.press("enter")
-        await until(pilot, lambda: fleet.started == [(Origin("ash", "/home/m/emo", "f11e"),
-                                                     "emotions")])
-        await until(pilot, lambda: any("on ash in /home/m/emo" in str(n.message)
-                                       for n in app._notifications))
-        assert "tmux session emotions-1432" in str(app.query_one("#stopped-text",
-                                                                 Static).render())
-        assert not app.starting and not app.query_one("#start", Button).disabled
-
-        server.sessions[s].extra["connection_status"] = "connected"  # it runs again
-        await until(pilot, lambda: "old words" in log_text(app))
-        assert visible(app, "#log") and visible(app, "#msg") and not visible(app, "#stopped")
+        def swept() -> bool:
+            listed.update(r.id for r in app.rows)
+            return all(server.sessions[s].status == "archived" for s in off)
+        await until(pilot, swept)
+        await until(pilot, lambda: len(said(app, "archived, disconnected")) == 2)
+        await asyncio.sleep(0.5)
+        assert swept() and listed == {on} and server.sessions[on].status != "archived"
 
 
-async def test_a_disconnected_session_still_running_on_its_host_is_not_started(
-        tmp_path: Path) -> None:
-    import json
+@pytest.mark.parametrize("why", ["alive", "host down", "no transcript found", "no hosts"])
+async def test_a_disconnected_session_that_may_still_run_is_hidden_not_archived(
+        tmp_path: Path, why: str) -> None:
+    server = FakeServer()
+    on = server.add_session("on")
+    s = server.add_session("emotions", connection_status="disconnected")
+
+    class Down(FakeFleet):
+        def _run(self, argv: list[str]) -> str:
+            if "pane_current_command" in argv[-1]:
+                raise subprocess.CalledProcessError(255, argv, "", "No route to host")
+            return super()._run(argv)
+
+    app = make(server)
+    app.restarter = {"alive": hosts(tmp_path, ALIVE, s), "no transcript found":
+                     hosts(tmp_path, GONE), "host down": Down(tmp_path, {s: "f11e\t/r\n"}),
+                     "no hosts": None}[why]
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: s in app.diagnoses if app.restarter else bool(app.rows))
+        await asyncio.sleep(0.6)  # a few polls
+        assert [r.id for r in app.rows] == [on] and server.sessions[s].status != "archived"
+        assert len(said(app, "emotions not archived: 🟡")) == (why == "alive"), "said once"
+
+
+async def test_a_session_that_reconnects_meanwhile_is_not_archived(tmp_path: Path) -> None:
     server = FakeServer()
     s = server.add_session("emotions", connection_status="disconnected")
-    facts = {"procs": [{"pid": 4242, "alive": True, "status": "idle", "version": "2.1",
-                        "updatedAt": 1797800000000}], "transcript": None, "net": "ok"}
-    fleet = FakeFleet(tmp_path, {"pane_current_command": json.dumps(facts),
-                                 s: "f11e\t/home/m/emo\n"})
-    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
-                         restarter=fleet)
+
+    class Slow(FakeFleet):
+        def _run(self, argv: list[str]) -> str:
+            server.sessions[s].extra["connection_status"] = "connected"
+            return super()._run(argv)
+
+    app = make(server)
+    app.restarter = Slow(tmp_path, hosts(tmp_path, GONE, s).found)
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
-        text = app.query_one("#stopped-text", Static)
-        await until(pilot, lambda: "🟡 alive but disconnected" in str(text.render()))
-        assert "pid 4242" in str(text.render()) and "⚪ disconnected" in str(text.render())
-        assert app.query_one("#start", Button).disabled
-        await pilot.press("s")
-        await until(pilot, lambda: any("not started: a Claude Code process still runs it"
-                                       in str(n.message) for n in app._notifications))
-        assert fleet.started == []
+        await until(pilot, lambda: [r.id for r in app.rows] == [s])
+        await asyncio.sleep(0.5)
+        assert server.sessions[s].status != "archived"
 
 
-async def test_one_icon_column_state_when_connected_diagnosis_when_not(tmp_path: Path) -> None:
-    import json
+async def test_the_session_being_typed_to_stays_until_the_box_is_left(tmp_path: Path) -> None:
     server = FakeServer()
-    on = server.add_session("on", status_bucket="completed", last_event_at="2026-11-27T12:00:00Z")
-    off = server.add_session("off", connection_status="disconnected",
-                             last_event_at="2026-11-27T11:00:00Z")
-    pane = {"id": "%1", "dead": False, "command": "claude", "tail": [
-        "● Remote Control disconnected — OAuth token unavailable — run /login"]}
-    facts = {"procs": [{"pid": 7, "alive": True, "pane": pane}], "transcript": None, "net": "ok"}
-    fleet = FakeFleet(tmp_path, {"pane_current_command": json.dumps(facts),
-                                 off: "f11e\t/home/m/emo\n"})
-    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
-                         restarter=fleet)
+    s = server.add_session("emotions", last_event_at="2026-12-07T10:00:00Z")
+    other = server.add_session("other", last_event_at="2026-12-07T09:00:00Z")
+    app = make(server)
+    app.restarter = hosts(tmp_path, GONE, s)
     async with app.run_test(size=(120, 40)) as pilot:
-        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("m", *"he")
+        server.sessions[s].extra["connection_status"] = "disconnected"
+        await until(pilot, lambda: bool(app.rows) and app.rows[0].stopped)
+        await asyncio.sleep(0.5)
+        await pilot.press(*"x")
+        assert app.current == s and app.query_one("#msg", MessageBox).text == "hex"
+        assert server.sessions[s].status != "archived"
+        await pilot.press("escape")
+        await until(pilot, lambda: server.sessions[s].status == "archived")
+        await until(pilot, lambda: app.current == other)
+        assert app.query_one("#msg", MessageBox).text == "" and app.drafts[s] == "hex"
 
-        def marks() -> dict[str, str]:
-            return {str(table.get_row_at(i)[2]): str(table.get_row_at(i)[0])
-                    for i in range(table.row_count)}
 
-        await until(pilot, lambda: marks() == {"on": "✅", "off": "🔑"})
-        assert app.current == on, "the list asked about off without it being shown"
+async def test_start_restores_an_archived_session_and_leaves_it_time_to_connect(
+        tmp_path: Path) -> None:
+    server = FakeServer()
+    s = server.add_session("emotions", connection_status="disconnected")
+    server.sessions[s].status = "archived"
+    app = make(server)
+    fleet = app.restarter = hosts(tmp_path, GONE, s)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("a")
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("s")
+        await until(pilot, lambda: bool(said(app, "tmux session emotions-1432")))
+        assert fleet.started == [(Origin("ash", "/home/m/emo", "f11e"), "emotions")]
+        await asyncio.sleep(0.6)  # not connected yet: polls leave it alone
+        assert server.sessions[s].status == "active"
+        server.sessions[s].extra["connection_status"] = "connected"
+        await pilot.press("a")
+        await until(pilot, lambda: [r.id for r in app.rows] == [s])
+
+
+async def test_an_archived_session_still_running_is_not_started(tmp_path: Path) -> None:
+    server = FakeServer()
+    s = server.add_session("emotions", connection_status="disconnected")
+    server.sessions[s].status = "archived"
+    app = make(server)
+    fleet = app.restarter = hosts(tmp_path, ALIVE, s)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("a")
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("s")
+        await until(pilot, lambda: bool(said(app, "not started: 🟡 alive")))
+        assert fleet.started == [] and server.sessions[s].status == "archived"
 
 
 async def test_start_key_says_so_when_no_host_has_the_transcript(tmp_path: Path) -> None:
     server = FakeServer()
     s = server.add_session("gone", connection_status="disconnected")
-    fleet = FakeFleet(tmp_path, {})
-    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
-                         restarter=fleet)
+    server.sessions[s].status = "archived"
+    app = make(server)
+    fleet = app.restarter = FakeFleet(tmp_path, {})
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
+        await pilot.press("a")
+        await until(pilot, lambda: app.current == s)
         await pilot.press("s")
-        await until(pilot, lambda: any("no transcript bound to" in str(n.message)
-                                       for n in app._notifications))
-        assert fleet.started == []
+        await until(pilot, lambda: bool(said(app, "no transcript bound to")))
+        assert fleet.started == [] and server.sessions[s].status == "archived"
 
 
 async def test_archived_session_keeps_its_transcript() -> None:
@@ -834,29 +890,6 @@ async def test_archived_session_keeps_its_transcript() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("a")
         await until(pilot, lambda: "archived words" in log_text(app))
-        assert not visible(app, "#stopped")
-
-
-async def test_a_refused_start_says_why_on_the_stopped_panel(tmp_path: Path) -> None:
-    import subprocess
-
-    class Refusing(FakeFleet):
-        def start(self, cse: str, origin: Origin, title: str,
-                  now: datetime | None = None) -> str:
-            raise subprocess.CalledProcessError(4, ["ssh"], "", "logged in as account 456d\n")
-
-    server = FakeServer()
-    s = server.add_session("emotions", connection_status="disconnected")
-    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
-                         restarter=Refusing(tmp_path, {s: "f11e\t/home/m/emo\n"}))
-    async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
-        await pilot.press("s")
-        text = app.query_one("#stopped-text", Static)
-        await until(pilot, lambda: "not started on ash: logged in as account 456d"
-                    in str(text.render()))
-        await asyncio.sleep(0.5)  # polls redraw the panel: the reason stays
-        assert "logged in as account 456d" in str(text.render())
 
 
 async def test_session_list_is_as_wide_as_its_columns_and_grows_with_a_title() -> None:
@@ -950,29 +983,31 @@ async def test_the_list_says_account_and_host_the_session_runs_or_last_ran_on(
                                                "gamma": "hazelbra@cedar"})
 
 
-async def test_a_refused_start_names_accounts_by_label(tmp_path: Path) -> None:
-    import subprocess
-
+async def test_a_refused_start_names_accounts_by_label_and_is_archived_again(
+        tmp_path: Path) -> None:
     a, b = FakeServer(), FakeServer()
     s = a.add_session("emotions", connection_status="disconnected")
+    a.sessions[s].status = "archived"
     http, accounts = two_accounts(a, b)
 
     class Refusing(FakeFleet):
         def start(self, cse: str, origin: Origin, title: str,
                   now: datetime | None = None) -> str:
+            assert a.sessions[s].status == "active", "restored first"
             raise subprocess.CalledProcessError(
                 4, ["ssh"], "", "~/.claude is logged in as account uuid-b, not uuid-a that "
                                 "owns this session\n")
 
     app = RemoteSessions(http, lambda: Credentials("nobody", None), interval=0.2,
                          accounts=lambda _: accounts,
-                         restarter=Refusing(tmp_path, {s: "f11e\t/home/m/emo\t\n"}))
+                         restarter=Refusing(tmp_path, hosts(tmp_path, GONE, s).found))
     async with app.run_test(size=(140, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and visible(app, "#stopped"))
+        await pilot.press("a")
+        await until(pilot, lambda: app.current == s)
         await pilot.press("s")
-        text = app.query_one("#stopped-text", Static)
-        await until(pilot, lambda: "account hazelbra (uuid-b), not alice (uuid-a)"
-                    in str(text.render()))
+        await until(pilot, lambda: bool(said(
+            app, "account hazelbra (uuid-b), not alice (uuid-a)")))
+        await until(pilot, lambda: a.sessions[s].status == "archived")
 
 
 def test_thinking_is_marked_and_dim() -> None:
@@ -1003,15 +1038,4 @@ async def test_footer_under_the_message_box() -> None:
         await until(pilot, lambda: str(app.query_one("#meter", Static).render()) == (
             "🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%)"))
         assert app.query_one("#meter").region.y == app.query_one("#msg").region.bottom
-        assert app.query_one("#meter").region.height == 1
-
-
-async def test_footer_of_a_stopped_session() -> None:
-    server = FakeServer()
-    s = server.add_session("s", connection_status="disconnected",
-                           external_metadata={"container_cc_version": "2.1.300"})
-    app = make(server)
-    async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and str(
-            app.query_one("#meter", Static).render()) == "CC 2.1.300")
         assert app.query_one("#meter").region.height == 1

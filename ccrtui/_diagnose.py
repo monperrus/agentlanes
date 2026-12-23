@@ -1,4 +1,4 @@
-"""Why a session shows ⚪ (not connected to claude.ai): asked of the host it ran on.
+"""Why a session is not connected to claude.ai: asked of the host it ran on.
 
 `connection_status` only says that no Remote Control link is up. The host tells the rest:
 Claude Code writes `~/.claude*/sessions/<pid>.json` (`bridgeSessionId: session_<id>`,
@@ -138,11 +138,13 @@ def probe_argv(cse: str, origin: _restart.Origin, here: str) -> list[str]:
 
 @dataclass
 class Diagnosis:
-    """What the host said about a ⚪ session; `alive`: a Claude Code process runs it there
-    (do not start a second one)."""
+    """What the host said about a disconnected session; `alive`: a Claude Code process runs
+    its conversation there (do not start a second one); `gone`: the host answered, and no
+    process can bring this session back (none runs, or it is on another session now)."""
     headline: str
     details: list[str] = field(default_factory=list)
     alive: bool = False
+    gone: bool = False
     at: datetime = field(default_factory=datetime.now)
 
     @property
@@ -178,8 +180,8 @@ def said_in_pane(tail: list[str]) -> str:
     return m.group(0).strip() if m else ""
 
 
-def verdict(host: str, facts: dict[str, Any]) -> Diagnosis:
-    """The diagnosis the probe's *facts* support, most specific first."""
+def verdict(host: str, facts: dict[str, Any], cse: str = "") -> Diagnosis:
+    """The diagnosis of *cse* the probe's *facts* support, most specific first."""
     procs: list[dict[str, Any]] = facts.get("procs") or []
     t: dict[str, Any] | None = facts.get("transcript")
     boot = facts.get("boot")
@@ -228,7 +230,10 @@ def verdict(host: str, facts: dict[str, Any]) -> Diagnosis:
                 f"{_when((p.get('updatedAt') or 0) / 1000)}); {cause}. Do not start it again: "
                 "that would be a second Claude Code on the same conversation. Reconnect it in "
                 "its pane" + ("." if said else " (/remote-control)."))
-        return Diagnosis(head, details, alive=True)
+        # `--resume` may attach the conversation to a new session: this one is then left behind
+        own = {None, "", "session_" + cse.removeprefix("cse_")}
+        moved = bool(cse) and all(p.get("bridgeSessionId") not in own for p in live)
+        return Diagnosis(head, details, alive=True, gone=moved)
     activity = max([(p.get("updatedAt") or 0) / 1000 for p in procs]
                    + [(t or {}).get("mtime") or 0])
     rebooted = bool(boot and activity and boot > activity)
@@ -254,7 +259,7 @@ def verdict(host: str, facts: dict[str, Any]) -> Diagnosis:
     else:
         head = (f"⏹ exited: no Claude Code process on {host} runs it; it ended cleanly "
                 f"(no session file left), last active {_when(activity or None)}.")
-    return Diagnosis(head, details)
+    return Diagnosis(head, details, gone=True)
 
 
 def diagnose(fleet: _restart.Fleet, cse: str) -> Diagnosis:
@@ -285,4 +290,4 @@ def diagnose(fleet: _restart.Fleet, cse: str) -> Diagnosis:
         facts = json.loads(out)
     except ValueError:
         return Diagnosis(f"❔ the probe on {origin.host} said: {out.strip()[:200]}")
-    return verdict(origin.host, facts)
+    return verdict(origin.host, facts, cse)

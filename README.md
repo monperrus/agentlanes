@@ -41,10 +41,7 @@ only that file's account.
   Code's end-of-turn classifier, which files a turn that asks you something but also says
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
-  A session with no process connected shows why, as its host says (see "Why a session
-  is ⚪"): 🔑 login required, 🟡 alive but disconnected, 💀 killed or crashed, 🔄 host
-  rebooted, ⏹ exited, 🔌 host unreachable, ⚪ until its host has answered (asked again
-  every 5 minutes). 📦 = archived. The third column says whose and where: `hazelbra@willow` = the account
+  📦 = archived. A disconnected session is not listed (see Disconnected sessions). The third column says whose and where: `hazelbra@willow` = the account
   (its email's local part, shown with several accounts) and the host the session runs or
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
   Live sessions that are not on Remote Control come first (the census finds them; claude.ai
@@ -61,21 +58,18 @@ only that file's account.
   has `"showThinkingSummaries": true` in its `settings.json`; the rest is encrypted, not shown),
   🔧 tool calls with ↳ results, ⏳ background tasks. Bash calls show the full command (a heredoc only up to its
   opening line) and 3 lines of output; other tools show one line of each.
-  A ⚪ (not archived) session shows no transcript and no message box, but why it is not
-  connected (see below) and a `▶ Start again` button; once it is connected again, its
-  transcript comes back.
 - Right, bottom: the message box. Each session keeps its own unsent draft: switch away and
   back, and what you typed for it is there again (for as long as the TUI runs).
   A sent message shows at once above the box as `⌨️ text ⏳`, until the transcript has it:
   a prompt typed into the tmux pane reaches the API several seconds after Enter, so the
   transcript is read again 0, 1, 2, 4 and 8 s after a send.
 - Under the message box, always: `🧠 opus-5-6 · CC 2.1.354 · ctx 89k/1M (9%)` = model, Claude
-  Code version and context size, from the session list (last known values for a ⚪ session).
+  Code version and context size, from the session list.
 
 ## Keys
 
 `y` allow (or answer a question) · `n` deny, with an optional reason for Claude ·
-`s` start a stopped session again (or `Tab`, `Enter` on the button) ·
+`s` start an archived session again ·
 `↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list ·
 `PageUp`/`PageDown` scroll the transcript, from the list and the message box alike (new
 entries scroll into view only while you are at its end) · `i` interrupt ·
@@ -85,7 +79,7 @@ entries scroll into view only while you are at its end) · `i` interrupt ·
 `x` ends the process on its host (SIGTERM, then SIGKILL after 15 s) before it archives: archiving
 alone only cuts the Remote Control link, and the process would go on working unseen. If the
 process may still run (host down, or connected but not found), the session is not archived and
-a message says why. To undo it: `a`, `x` (restore), then `s` (start again).
+a message says why. To undo it: `a`, then `s` (start again).
 
 Copy: drag the mouse over the transcript, `Ctrl+C` copies the selection and says
 `📋 copied N characters`. It goes to the desktop clipboard (wl-copy, xclip or xsel, when
@@ -130,46 +124,48 @@ Interrupts and permission answers always go over the API, with
 `--send-via api`). Without it Claude Code takes them as coming from another Claude
 session, not from you.
 
-## Why a session is ⚪
+## Disconnected sessions
 
-The API's `connection_status` only says that no Remote Control link is up. For each such
-session the TUI asks the host it ran on (found as for a start, below), every 5 minutes
-(every minute while its panel shows), and shows the answer as its icon and in its panel:
+A session that no process connects to claude.ai is never listed, and is archived by itself
+once its host confirms that no process runs it. The API's `connection_status` only says that
+no Remote Control link is up, which a network loss also causes, so the TUI asks the host the
+session ran on (found as for a start, below), at once and then every 5 minutes. A
+notification names each session archived, and why:
 
-- 🔑 login required: Claude Code's own words, in its pane or as the transcript's last
-  entry, ask for `/login` (an OAuth token unavailable, a 401, or a `setup-token` token:
-  Remote Control takes only a full login, `claude auth login`). Alive or not, nothing
-  reconnects until that host's config dir is logged in again.
-  The probe also reads whether that config dir holds a full login now (token lengths
-  only), and whether the process has `CLAUDE_CODE_OAUTH_TOKEN` in its environment (the
-  name only): a login message left in the pane after a new login is 🟡 (`/remote-control`
-  in the pane), and a process started with a setup-token token stays 🔑 until it is
-  restarted without it, since that variable wins over the login.
-- 🟡 alive but disconnected: a Claude Code process still runs it there. Claude Code keeps
-  `~/.claude*/sessions/<pid>.json` (`bridgeSessionId`, `procStart`) while it runs; the pid
-  and its start time match a live process. Claude Code's own reason leads when its pane
-  shows one (`Remote Control disconnected — OAuth token unavailable — run /login`); else
-  the host either does not reach
-  api.anthropic.com (network) or does (the link dropped, or Remote Control is off in that
-  session: `/remote-control` in its pane). Start is refused: it would be a second Claude
-  Code on the same conversation.
 - 💀 gone without a clean exit: the session file is left but its process is not (killed,
   crashed, or the host rebooted since).
 - 🔄 the host rebooted after its last activity; ⏹ exited cleanly (no session file left).
-- 🔌 the host does not answer over ssh: asleep, off or offline; a process there may be alive.
+- 🔑 its last words ask for `/login`, and no process runs it.
+- its conversation now runs as another session (`--resume` may attach a new one).
 
-Each comes with the transcript's last entry and last API error, and the last lines of its
-tmux pane when the pane is still there.
+Hidden but not archived, until that changes:
 
-## Starting a stopped session
+- 🟡 alive but disconnected: a Claude Code process still runs it there. Claude Code keeps
+  `~/.claude*/sessions/<pid>.json` (`bridgeSessionId`, `procStart`) while it runs; the pid
+  and its start time match a live process. A notification says so once, with Claude Code's
+  own reason when its pane shows one (`Remote Control disconnected — OAuth token unavailable
+  — run /login`); else the host either does not reach api.anthropic.com (network) or does
+  (the link dropped, or Remote Control is off in that session: `/remote-control` in its pane).
+- 🔑 the same, but Claude Code asks for `/login` (an OAuth token unavailable, a 401, or a
+  `setup-token` token: Remote Control takes only a full login, `claude auth login`). The
+  probe reads whether that config dir holds a full login now (token lengths only), and
+  whether the process has `CLAUDE_CODE_OAUTH_TOKEN` in its environment (the name only): a
+  login message left in the pane after a new login is 🟡, and a process started with a
+  setup-token token stays 🔑 until it is restarted without it, since that variable wins.
+- 🔌 the host does not answer over ssh (asleep, off or offline: a process there may be
+  alive), or no host that answers has its transcript.
+- the session you are typing to (⚪), until you leave the message box.
 
-`s` (or the button) runs, on the host and in the directory where the session last ran,
+## Starting an archived session
+
+`s` in the archived view (`a`) restores the session, then runs, on the host and in the directory where the session last ran,
 `tmux new-session -d -s <title>-HHMM -c <cwd>` with `claude --resume <local id>
 --remote-control <title> --dangerously-skip-permissions` in a login shell, with Claude
 Code's session identity variables unset (agent-fleet `fleet.json` `claude_session_env`).
-Claude Code may attach the resumed conversation to a new `cse_` session (a new row) and
-leave the stopped row as it is; its panel keeps how the start went (host, tmux session,
-or why not).
+Claude Code may attach the resumed conversation to a new `cse_` session; the old one is then
+archived again. A notification says how the start went (host, tmux session, or why not). It
+is refused while a process still runs the conversation: that would be a second Claude Code on
+it. A started session has 3 minutes to connect before it may be archived again.
 
 It runs under the config dir holding the transcript (`CLAUDE_CONFIG_DIR`, unset for
 `~/.claude`): `--resume` finds a transcript only there. And only when that dir is logged
@@ -196,5 +192,5 @@ ruff check . && mypy ccrtui
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
 `ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
 `ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
-`ccrtui/_restart.py` finds where a stopped session ran and starts it there;
+`ccrtui/_restart.py` finds where an archived session ran and starts it there;
 `ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.

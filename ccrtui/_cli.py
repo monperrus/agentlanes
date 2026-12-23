@@ -1,7 +1,7 @@
 """ccremote-tui command line.
 
 Keys: ↑/↓ pick a session · m or Tab: type a message, Enter sends, Ctrl+J new line · Tab, Shift+Tab or Esc: back to the list
-      y allow or answer a permission prompt · n deny it · s start a ⚪ session again · i interrupt · e rename · x end its process and archive/restore · a show archived · o open on claude.ai
+      y allow or answer a permission prompt · n deny it · s start an archived session again · i interrupt · e rename · x end its process and archive/restore · a show archived (disconnected sessions go there by themselves) · o open on claude.ai
       r refresh · q quit
 """
 

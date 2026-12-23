@@ -27,7 +27,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.selection import Selection
 from textual.strip import Strip
-from textual.widgets import Button, DataTable, Footer, Input, Label, RichLog, Static, TextArea
+from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
 from . import _diagnose, _restart, _terminate, _tmux, _unattached
 from ._accounts import Account
@@ -56,8 +56,8 @@ POLL_EVENTS = 50  # newest events fetched per poll of the open session
 # Opening a session reads older pages while its events show fewer than FILL_ENTRIES
 # transcript entries: a worker that reconnects often leaves pages of `init` events only
 FILL_ENTRIES, FILL_PAGES = 10, 20
-DIAGNOSE_EVERY = 60  # seconds a shown ⚪ session's diagnosis stands before its host is asked again
-LIST_DIAGNOSE_EVERY = 300  # same, for the ⚪ sessions of the list, whose icon it gives
+DIAGNOSE_EVERY = 300  # seconds before a disconnected session's host is asked about it again
+START_GRACE = 180  # seconds a session just started has to connect before it may be archived
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
 LOOK_EVERY = 60  # seconds between looks at the pane of a session not on Remote Control
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
@@ -243,8 +243,6 @@ class RemoteSessions(App[None]):
     #outbox { height: auto; max-height: 30%; padding: 0 1; color: $text-muted; display: none; }
     #msg { height: auto; max-height: 50%; }
     #meter { height: auto; padding: 0 1; color: $text-muted; }
-    #stopped { height: 1fr; padding: 1 2; display: none; }
-    #stopped-text { height: auto; margin-bottom: 1; }
     Prompt { align: center middle; }
     #dialog { width: 70; height: auto; padding: 1 2; border: thick $accent; background: $surface; }
     """
@@ -259,7 +257,7 @@ class RemoteSessions(App[None]):
         Binding("y", "allow", "Allow/answer"),
         Binding("n", "deny", "Deny"),
         Binding("m", "focus_input", "Message"),
-        Binding("s", "start", "Start stopped"),
+        Binding("s", "start", "Start archived"),
         Binding("escape", "focus_list", "List", show=False),
         Binding("tab", "toggle_focus", "List/message", show=False, priority=True),
         Binding("shift+tab", "toggle_focus", "List/message", show=False, priority=True),
@@ -281,12 +279,12 @@ class RemoteSessions(App[None]):
         self.accounts: list[Account] = [Account("", "", "", "", creds)]
         self.account_of: dict[str, Account] = {}  # session id → its account
         self.account_errors: dict[str, str] = {}  # account uuid → error last shown
-        # Starts a stopped session again (`s`, or the button that replaces its transcript)
+        # Reaches the hosts: starts an archived session again (`s`), ends a process (`x`)
         self.restarter = restarter
         self.starting: set[str] = set()  # sessions whose start is under way
-        self.stopped_view: str | None = None  # stopped session whose start button is shown
-        self.start_notes: dict[str, str] = {}  # session → how its last start went
-        # Why a ⚪ session is not connected, asked of its host while its panel shows
+        self.started: dict[str, datetime] = {}  # session → when it was last started
+        # What the hosts of the disconnected sessions said: they are not listed, and
+        # archived once their host says that no process runs them
         self.diagnoses: dict[str, _diagnose.Diagnosis] = {}
         self.diagnosing: set[str] = set()
         # Messages you type go into the session's tmux pane when *panes* is given (it maps
@@ -321,9 +319,6 @@ class RemoteSessions(App[None]):
                 yield Static(id="pending")
                 yield Transcript(id="log", wrap=True, markup=False, auto_scroll=True)
                 yield Static(id="outbox")
-                with Vertical(id="stopped"):
-                    yield Static(id="stopped-text")
-                    yield Button("▶ Start again (s)", id="start", variant="success")
                 yield MessageBox(placeholder="message to the highlighted session "
                                              "(Enter sends, Ctrl+J new line)",
                                  soft_wrap=True, show_line_numbers=False,
@@ -415,7 +410,10 @@ class RemoteSessions(App[None]):
         if not listed:
             return
         self.account_of = owners
-        self._later(self._show_rows, select_sessions(raw, self.show_archived, self._asking(raw)))
+        live = select_sessions(raw, asking=self._asking(raw))
+        self._later(self._show_rows, select_sessions(raw, show_archived=True)
+                    if self.show_archived else live)
+        self._later(self._sweep, [r for r in live if r.stopped])
 
     def _host_of(self, sid: str) -> str:
         """The host *sid* runs on (its pane in the last census), else last ran on."""
@@ -429,7 +427,8 @@ class RemoteSessions(App[None]):
         session's last message only when it has new events since the previous poll."""
         out = set()
         for d in raw:
-            if d.get("status_bucket") != "review_ready" or d.get("status") == "archived":
+            if (d.get("status_bucket") != "review_ready" or d.get("status") == "archived"
+                    or d.get("connection_status") != "connected"):
                 continue
             sid, at = d["id"], d.get("last_event_at") or ""
             if self.asks.get(sid, ("", False))[0] != at or not at:
@@ -446,12 +445,10 @@ class RemoteSessions(App[None]):
         return out
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
+        rows = [r for r in rows if not r.stopped or self._typing_to(r.id)]
         if not self.show_archived:  # first: claude.ai and the phone do not show them
             rows = [_unattached.row(u, v) for u in self.unattached.values()
                     if not ((v := self.views.get(u.id)) and v.gone)] + rows
-        for r in rows:
-            if r.stopped:
-                self._diagnose_if_old(r.id, LIST_DIAGNOSE_EVERY)
         t = self.query_one("#sessions", DataTable)
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
@@ -477,24 +474,30 @@ class RemoteSessions(App[None]):
         return (self._mark(r), r.where, r.title[:40], age(r.created_at), age(r.last_event_at))
 
     def _mark(self, r: SessionRow) -> str:
-        """One icon: 📦 archived; a connected session's state; a ⚪ one's diagnosis (🔑
-        login required, 🟡 alive, 💀 killed, 🔄 rebooted, ⏹ exited, 🔌 host down, ❔), ⚪
-        until its host has answered."""
-        if r.archived:
-            return "📦"
-        if r.connected:
-            return r.state
-        diag = self.diagnoses.get(r.id)
-        return diag.icon if diag is not None else "⚪"
+        return "📦" if r.archived else "⚪" if r.stopped else r.state
 
-    def _diagnose_if_old(self, sid: str, every: float) -> None:
-        """Ask *sid*'s host why it is ⚪, unless it was asked less than *every* s ago."""
-        diag = self.diagnoses.get(sid)
-        if self.restarter is None or sid in self.diagnosing or sid in self.starting:
-            return
-        if diag is None or (datetime.now() - diag.at).total_seconds() > every:
-            self.diagnosing.add(sid)
-            self._ask_host(sid)
+    def _typing_to(self, sid: str) -> bool:
+        """The message box has the focus, for *sid*: were its row to go, the keys being
+        typed would reach another session, or act on the list."""
+        return sid == self.current and isinstance(self.focused, MessageBox)
+
+    def _sweep(self, stopped: list[SessionRow]) -> None:
+        """Archive the disconnected sessions (*stopped*, all of them) that no process runs.
+        Their hosts are asked first: a lost network disconnects live sessions too."""
+        ids = {r.id for r in stopped}
+        self.diagnoses = {k: v for k, v in self.diagnoses.items() if k in ids}
+        now = datetime.now()
+        for r in stopped:
+            if (self.restarter is None or r.id in self.diagnosing or r.id in self.starting
+                    or self._typing_to(r.id)):
+                continue
+            at = self.started.get(r.id)
+            if at is not None and (now - at).total_seconds() < START_GRACE:
+                continue
+            diag = self.diagnoses.get(r.id)
+            if diag is None or (now - diag.at).total_seconds() > DIAGNOSE_EVERY:
+                self.diagnosing.add(r.id)
+                self._archive_if_gone(r)
 
     def _row(self, sid: str | None) -> SessionRow | None:
         return next((r for r in self.rows if r.id == sid), None)
@@ -502,7 +505,6 @@ class RemoteSessions(App[None]):
     def _show_info(self) -> None:
         r = self._row(self.current)
         info = self.query_one("#info", Static)
-        self._show_mode(r)
         self._show_meter(r)
         if r is None:
             info.update("")
@@ -516,64 +518,32 @@ class RemoteSessions(App[None]):
     def _show_meter(self, r: SessionRow | None) -> None:
         self.query_one("#meter", Static).update(Text(footer(r) if r is not None else ""))
 
-    def _show_mode(self, r: SessionRow | None) -> None:
-        """A stopped session shows no transcript and no message box, but a button to start
-        it again. When the session runs again, its transcript is read anew."""
-        stopped = r is not None and r.stopped
-        shown, self.stopped_view = self.stopped_view, (r.id if r is not None and stopped
-                                                       else None)
-        self.query_one("#stopped", Vertical).display = stopped
-        self.query_one("#log", RichLog).display = not stopped
-        box = self.query_one("#msg", MessageBox)
-        box.display = not stopped
-        if r is None:
-            return
-        if not stopped:
-            if shown == r.id:  # it was stopped, it runs again
-                self._open(r.id)
-            return
-        if self.focused is box:
-            self.action_focus_list()
-        starting = r.id in self.starting
-        why = ("" if self.restarter is not None else
-               "\nNo fleet census in this TUI: start it where it ran.")
-        self._diagnose_if_old(r.id, DIAGNOSE_EVERY)
-        diag = self.diagnoses.get(r.id)
-        if diag is not None:
-            found = Text(f"\n\n🔎 {diag.text()}\n(asked {diag.at:%H:%M:%S})")
-        elif r.id in self.diagnosing:
-            found = Text("\n\n🔎 asking the host it ran on why…", style="italic")
-        else:
-            found = Text("")
-        alive = diag is not None and diag.alive
-        self.query_one("#stopped-text", Static).update(Text.assemble(
-            ("⚪ disconnected", "bold"), ": no Claude Code process is connected to claude.ai "
-            "for this session, so nothing reads what you send. Start again resumes its "
-            "conversation (claude --resume) in a new tmux session, on the host and in the "
-            "directory it ran in.", (why, "italic"), found,
-            ("\n\n" + self.start_notes[r.id]) if r.id in self.start_notes else ""))
-        button = self.query_one("#start", Button)
-        button.label = ("⏳ starting…" if starting else
-                        f"{diag.icon} still running there: not started" if diag and alive else "▶ Start again (s)")
-        button.disabled = starting or alive or self.restarter is None
-
     @work(thread=True, group="diagnose")
-    def _ask_host(self, sid: str) -> None:
+    def _archive_if_gone(self, r: SessionRow) -> None:
         assert self.restarter is not None
-        diag = _diagnose.diagnose(self.restarter, sid)
-        self._later(self._diagnosed, sid, diag)
+        diag, archived = _diagnose.diagnose(self.restarter, r.id), False
+        try:
+            if diag.gone:  # still disconnected? the answer may have taken a minute
+                creds = self._creds(r.id)
+                now = _api.get_session(self.http, creds, r.id)
+                if now.get("connection_status") != "connected" and r.id not in self.starting:
+                    _api.archive_session(self.http, creds, r.id)
+                    archived = True
+        except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
+                subprocess.SubprocessError) as err:
+            self._later(self._fail, err)
+        self._later(self._swept, r, diag, archived)
 
-    def _diagnosed(self, sid: str, diag: _diagnose.Diagnosis) -> None:
-        self.diagnosing.discard(sid)
-        self.diagnoses[sid] = diag
-        if (r := self._row(sid)) is not None:
-            t = self.query_one("#sessions", DataTable)
-            try:
-                t.update_cell(sid, next(iter(t.columns)), self._mark(r))
-            except KeyError:  # not listed any more
-                pass
-        if sid == self.current:
-            self._show_mode(r)
+    def _swept(self, r: SessionRow, diag: _diagnose.Diagnosis, archived: bool) -> None:
+        said = self.diagnoses.get(r.id)
+        self.diagnosing.discard(r.id)
+        self.diagnoses[r.id] = diag
+        if archived:
+            self.notify(f"📦 {r.title} archived, disconnected: {diag.headline}"[:300])
+            if self.show_archived:
+                self.action_refresh()
+        elif diag.alive and not diag.gone and (said is None or said.icon != diag.icon):
+            self.notify(f"{r.title} not archived: {diag.headline}"[:400], severity="warning")
 
     def action_page(self, direction: int) -> None:
         """PageUp / PageDown: scroll the transcript, wherever the focus is. Dialogs keep
@@ -601,9 +571,7 @@ class RemoteSessions(App[None]):
                 self._show_view(sid, v)
             self._look(sid)
             return
-        r = self._row(sid)
-        if r is None or not r.stopped:
-            self.load_events(sid, self.history, fill=True)
+        self.load_events(sid, self.history, fill=True)
 
     @on(DataTable.RowHighlighted, "#sessions")
     def highlighted(self, ev: DataTable.RowHighlighted) -> None:
@@ -785,7 +753,7 @@ class RemoteSessions(App[None]):
                 self._look(sid)
         if self.current in self.unattached:
             return
-        if self.current and self.stopped_view != self.current:
+        if self.current:
             self.load_events(self.current, POLL_EVENTS)
 
     # --- actions ------------------------------------------------------------------
@@ -897,7 +865,7 @@ class RemoteSessions(App[None]):
         """Read *sid*'s transcript a few times soon after a send, not only at the next
         poll: the prompt reaches the API a second or a few after it was typed."""
         def again() -> None:
-            if self.current == sid and self.stopped_view != sid:
+            if self.current == sid:
                 self.load_events(sid, POLL_EVENTS)
         for delay in SENT_POLLS:
             if delay:
@@ -1000,7 +968,7 @@ class RemoteSessions(App[None]):
         self.action_refresh()
 
     def action_archive(self) -> None:
-        """No confirmation: `x` in the archived view, then `s`, undoes it."""
+        """No confirmation: `s` in the archived view undoes it."""
         r = self._row(self.current)
         if r is None or not self._only_attached():
             return
@@ -1012,7 +980,7 @@ class RemoteSessions(App[None]):
     def _archive(self, r: SessionRow) -> None:
         """Archive *r* once its process is gone, or restore it. Archiving alone leaves the
         process running unseen, so a process that may still run keeps its session here."""
-        sid, done = r.id, "♻️ restored"
+        sid, done = r.id, "♻️ restored (archived again if no process runs it: s starts it)"
         try:
             if r.archived:
                 _api.unarchive_session(self.http, self._creds(sid), sid)
@@ -1054,27 +1022,18 @@ class RemoteSessions(App[None]):
             return
         self._later(self.action_refresh)
 
-    @on(Button.Pressed, "#start")
-    def start_pressed(self) -> None:
-        self.action_start()
-
     def action_start(self) -> None:
+        """Start the highlighted archived session again: restored, then resumed."""
         r = self._row(self.current)
-        if r is None or not r.stopped or self.restarter is None or r.id in self.starting:
-            return
-        if (diag := self.diagnoses.get(r.id)) is not None and diag.alive:
-            self.notify("🟡 not started: a Claude Code process still runs it; reconnect it "
-                        "in its pane", severity="warning")
+        if r is None or not r.archived or self.restarter is None or r.id in self.starting:
             return
         self.starting.add(r.id)
-        self._show_mode(r)
+        self.notify("⏳ looking for where it ran, then starting it there")
         self._start(r.id, r.title)
 
     @work(thread=True, group="start")
     def _start(self, sid: str, title: str) -> None:
         assert self.restarter is not None
-        if sid not in self.restarter.origins:
-            self._later(self.notify, "🔎 looking on the fleet hosts for where it ran…")
         where = "the fleet hosts"
         try:
             origin = self.restarter.locate(sid)
@@ -1084,38 +1043,40 @@ class RemoteSessions(App[None]):
                             f"❌ not started: no transcript bound to {sid} on {hosts}")
                 return
             where = origin.host
+            diag = _diagnose.diagnose(self.restarter, sid)
+            if diag.alive:  # archived from the phone, say: its process went on
+                self._later(self._started, sid, False, f"❌ not started: {diag.headline}")
+                return
+            _api.unarchive_session(self.http, self._creds(sid), sid)
             name = self.restarter.start(sid, origin, title)
-        except (OSError, ValueError, subprocess.SubprocessError) as err:
+        except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
+                subprocess.SubprocessError) as err:
             detail = (getattr(err, "stderr", None) or str(err)).strip()
             self._later(self._started, sid, False, f"❌ not started on {where}: {detail}")
             return
         self._later(self._started, sid, True,
                     f"▶️ started at {datetime.now():%H:%M} on {origin.host} in {origin.cwd}, "
-                    f"tmux session {name}. Claude Code may attach it as a new session "
-                    "(a new row) and leave this one stopped.")
-        self._later(self.action_refresh)
+                    f"tmux session {name}: listed once it connects (a: back to the live list)")
 
     def _started(self, sid: str, ok: bool, note: str) -> None:
-        """Say how the start went, and keep it on the session's stopped panel."""
+        """Say how the start went. One that failed after the restore is archived again by
+        the next sweep."""
         self.starting.discard(sid)
         self.diagnoses.pop(sid, None)  # ask its host again
+        if ok:
+            self.started[sid] = datetime.now()
         for acct in self.accounts:  # an account uuid the script names → its label
             if acct.uuid:
                 note = note.replace(acct.uuid, f"{acct.label} ({acct.uuid[:8]})")
-        self.start_notes[sid] = note
-        self.notify(note[:300], severity="information" if ok else "error")
-        self._show_mode(self._row(self.current))
+        self.notify(note[:400], severity="information" if ok else "error")
+        self.action_refresh()
 
     def action_open_web(self) -> None:
         if self.current and self._only_attached():
             webbrowser.open(web_url(self.current))
 
     def action_focus_input(self) -> None:
-        """The message box; for a stopped session, the button that starts it."""
-        if self.stopped_view is not None and self.stopped_view == self.current:
-            self.query_one("#start", Button).focus()
-        else:
-            self.query_one("#msg", MessageBox).focus()
+        self.query_one("#msg", MessageBox).focus()
 
     def action_focus_list(self) -> None:
         self.query_one("#sessions", DataTable).focus()
@@ -1125,7 +1086,7 @@ class RemoteSessions(App[None]):
         skipping the transcript. Dialogs keep the normal focus chain."""
         if self.screen is not self.screen_stack[0]:
             self.screen.focus_next()
-        elif isinstance(self.focused, (MessageBox, Button)):
+        elif isinstance(self.focused, MessageBox):
             self.action_focus_list()
         else:
             self.action_focus_input()
