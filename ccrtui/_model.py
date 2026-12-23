@@ -14,11 +14,13 @@ from typing import Any
 
 Json = dict[str, Any]
 
+NEEDS_YOU = "❓"  # it needs your attention: an open prompt, or a turn that ended asking you
+
 # status_bucket → emoji. review_ready is a turn Claude Code's classifier calls "working":
 # the agent ended it waiting on something it started (CI, a wake, a job) and will go on
 # by itself.
 BUCKETS: dict[str, str] = {
-    "blocked": "❓",
+    "blocked": NEEDS_YOU,
     "failed": "❌",
     "review_ready": "⏳",
     "working": "⚙️",
@@ -82,7 +84,7 @@ class SessionRow:
     @property
     def state(self) -> str:
         if self.worker_status == "requires_action":
-            return "✋"
+            return NEEDS_YOU
         if self.worker_status == "running":
             return "⚙️"
         return BUCKETS.get(self.bucket, UNKNOWN_BUCKET)

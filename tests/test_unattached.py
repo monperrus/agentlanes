@@ -46,7 +46,7 @@ def test_row_state_and_options() -> None:
     asks = View(True, ASKS, ASKS, "waiting")
     assert asks.choices == {"1": "Yes", "2": "Yes, and switch to auto mode", "3": "No"}
     assert [row(u, v).state for v in (asks, View(True, status="busy"), View(True, status="idle"), None)
-            ] == ["✋", "⚙️", "✅", "❔"]
+            ] == ["❓", "⚙️", "✅", "❔"]
     assert not row(u, asks).stopped and row(u, asks).host == "willow"
 
 
@@ -130,7 +130,7 @@ async def test_a_session_stuck_on_a_prompt_is_listed_first_and_answered(tmp_path
         app.query_one("#sessions").focus()
         await pilot.press("home", "up")
         await until(pilot, lambda: app.current == "pane-willow-42" and "lake build" in log_text(app))
-        await until(pilot, lambda: app.rows[0].state == "✋")
+        await until(pilot, lambda: app.rows[0].state == "❓")
         assert "│" not in log_text(app)
         assert "3. No" in str(app.query_one("#pending", Static).render())
         await pilot.press("y")

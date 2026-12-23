@@ -32,7 +32,7 @@ def test_select_puts_latest_end_of_turn_first_and_hides_others() -> None:
     ]
     rows = select_sessions(raw)
     assert [r.id for r in rows] == ["done", "blocked", "ask"]
-    assert (rows[0].state, rows[1].state, rows[2].state) == ("✅", "❓", "✋")
+    assert (rows[0].state, rows[1].state, rows[2].state) == ("✅", "❓", "❓")
     assert rows[1].summary == "Q1.1 pick" and rows[1].context_pct == 25
     assert rows[0].created_at == "2026-11-01T10:00:00Z" and rows[2].created_at == ""
     assert [r.id for r in select_sessions(raw, show_archived=True)] == ["old"]

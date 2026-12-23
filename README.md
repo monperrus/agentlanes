@@ -36,8 +36,9 @@ only that file's account.
 - Left: Remote Control sessions, the latest end of turn first, reordered at each poll
   (`external_metadata.turn.ended_at`; the last event for a session the API gives none).
   The first column is one icon. A session connected to claude.ai (a Claude Code process
-  runs it) shows its state: ✋ permission, ❓ blocked, ❌ failed, ⏳ waiting on something it started (CI, a
-  wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know. The state comes from Claude
+  runs it) shows its state: ❓ needs your attention (an open permission
+  prompt or question, or a turn that ended asking you something), ❌ failed, ⏳ waiting on
+  something it started (CI, a wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know. The state comes from Claude
   Code's end-of-turn classifier, which files a turn that asks you something but also says
   it will re-check on its own as waiting: a ⏳ session whose last message has a
   question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
@@ -46,7 +47,7 @@ only that file's account.
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
   Live sessions that are not on Remote Control come first (the census finds them; claude.ai
   and the phone do not show them): the right side is then their tmux screen. When it asks
-  something (✋), `y` picks option 1 if that is Yes, `n` presses Esc, and sending a number
+  something (❓), `y` picks option 1 if that is Yes, `n` presses Esc, and sending a number
   picks that option; nothing is pressed if the pane shows another prompt by then. Messages
   are typed into the pane, `/remote-control` too, which attaches the session. Archive, rename
   and open need Remote Control. Not listed with `--send-via api`, which runs no census.
@@ -91,7 +92,7 @@ terminal must honour OSC 52 writes: kitty does by default, VTE terminals do not)
 
 When the open session waits on a tool permission, a yellow bar shows it:
 `✋ Bash: rm -rf build   y allow · n deny`. `y` allows; `n` asks for an optional reason
-that Claude gets. For an `AskUserQuestion` (❓) `y` opens the question: type an option
+that Claude gets. For an `AskUserQuestion` (`❓ asks:`) `y` opens the question: type an option
 number (`1,3` when several are allowed) or your own answer. A prompt answered elsewhere
 (terminal, phone) disappears on the next poll.
 
