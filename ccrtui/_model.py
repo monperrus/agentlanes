@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from ._ending import QUESTION_ID, asks
+
 Json = dict[str, Any]
 
 NEEDS_YOU = "❓"  # it needs your attention: an open prompt, or a turn that ended asking you
@@ -29,18 +31,16 @@ BUCKETS: dict[str, str] = {
 }
 UNKNOWN_BUCKET = "❔"  # a status_bucket this TUI does not know yet
 
-QUESTION_ID = re.compile(r"\bQ\d+\.\d+\b")  # `Q4.1`, as the end-of-turn "Need from you" asks
+# Buckets of a turn that ended without Claude Code noticing a question: its last message is
+# read. The end-of-turn classifier files a turn that asks you something as review_ready when
+# it also says it will re-check on its own, and as completed when it mostly reports work.
+MAY_ASK = ("review_ready", "completed")
 
 
 def asks_you(last_text: str, *summary: str | None) -> bool:
-    """A question id after the last "Need from you" of the session's last message, or
-    anywhere in its summary lines. Claude Code's end-of-turn classifier files a turn
-    that asks you something but also says it will re-check on its own as "working"
-    (review_ready); the TUI shows such a session as blocked."""
-    i = last_text.rfind("Need from you")
-    if i >= 0 and QUESTION_ID.search(last_text, i):
-        return True
-    return any(QUESTION_ID.search(t or "") for t in summary)
+    """A question in the session's last message (`_ending.asks`), or a question id anywhere
+    in its *summary* lines."""
+    return asks(last_text) or any(QUESTION_ID.search(t or "") for t in summary)
 
 
 def last_assistant_text(events: list[Json]) -> str:
@@ -154,9 +154,9 @@ def turn_ended_at(d: Json) -> str:
 def select_sessions(raw: list[Json], show_archived: bool = False,
                     asking: Collection[str] = ()) -> list[SessionRow]:
     """Remote Control sessions (environment_kind bridge), the latest end of turn first. A
-    review_ready session whose id is in *asking* (see `asks_you`) counts as blocked."""
+    session in a `MAY_ASK` bucket whose id is in *asking* (see `asks_you`) counts as blocked."""
     rows = [session_row(d) for d in raw if d.get("environment_kind") == "bridge"]
-    rows = [replace(r, bucket="blocked") if r.bucket == "review_ready" and r.id in asking
+    rows = [replace(r, bucket="blocked") if r.bucket in MAY_ASK and r.id in asking
             else r for r in rows]
     rows = [r for r in rows if r.archived == show_archived]
     rows.sort(key=lambda r: _instant(r.turn_ended_at), reverse=True)

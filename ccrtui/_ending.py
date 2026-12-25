@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""What the end of a turn asks the operator: the TUI's parser, and a Stop hook that keeps
+endings parsable.
+
+A question is a line with an id (`- Q4.1: merge?`). It counts anywhere after the last "Need
+from you"; in a message without that label, when the line starts with the id, has a "?" and
+is not under "Answers".
+
+Run as a script, this file is a Claude Code Stop hook (JSON on stdin). It refuses, once per
+turn, an ending that asks something `asks` does not see. Both sides are this file, so an
+ending the hook lets through is one the TUI reads the same way. It uses only the standard
+library and imports nothing from ccrtui: it can be copied to a host alone.
+
+    _ending.py --test "Shall I merge?"   # prints the verdict
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+
+QUESTION_ID = re.compile(r"\bQ\d+\.\d+\b")
+_LABEL = re.compile(r"\bneed(?:ed)? from you\b", re.IGNORECASE)
+_ID_LINE = re.compile(r"^\W*Q\d+\.\d+\b.*\?", re.MULTILINE)
+# The "Answers" section, up to the next label of the end-of-turn block
+_ANSWERS = re.compile(r"^\W*answers\b\W*?(?:$|:).*?(?=^\W*(?:outcome|decisions|mental model|need)\b|\Z)",
+                      re.IGNORECASE | re.MULTILINE | re.DOTALL)
+_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
+_QUOTE = re.compile(r'"[^"\n]*"|“[^”\n]*”|^\s*>.*$', re.MULTILINE)
+_URL = re.compile(r"https?://\S+")
+
+REASON = (
+    "Your last message asks the operator something their session list cannot detect, so the "
+    "session would show as done. End the message again with the question in this form, one "
+    "bullet per question, <turn> being the number of operator messages so far:\n\n"
+    "- Need from you:\n  - Q<turn>.1: <question>?\n\n"
+    "If you need no answer, write \"- Need from you: None\" and do not end on a question."
+)
+
+
+def asks(text: str) -> bool:
+    """Whether *text*, the last message of a turn, asks a question with an id."""
+    labels = list(_LABEL.finditer(text))
+    if labels:
+        return bool(QUESTION_ID.search(text, labels[-1].end()))
+    return bool(_ID_LINE.search(_ANSWERS.sub("", text)))
+
+
+def unseen_question(text: str) -> bool:
+    """Whether *text* asks something `asks` does not see: a "?" after "Need from you", or in
+    the last paragraph when there is no such label. Code, quotes and URLs do not count."""
+    if asks(text):
+        return False
+    labels = list(_LABEL.finditer(text))
+    tail = text[labels[-1].end():] if labels else _ANSWERS.sub("", text)
+    tail = _URL.sub("", _QUOTE.sub("", _CODE.sub("", tail))).strip()
+    return "?" in (tail if labels else re.split(r"\n\s*\n", tail)[-1])
+
+
+def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--test":
+        text = sys.argv[2]
+        print(json.dumps({"asks": asks(text), "blocked": unseen_question(text)}))
+        return 0
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return 0
+    if payload.get("stop_hook_active"):
+        return 0  # asked once already this turn
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
+        return 0  # `claude -p` and SDK runs: a program reads the answer, not the operator
+    if unseen_question(payload.get("last_assistant_message") or ""):
+        print(json.dumps({"decision": "block", "reason": REASON}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

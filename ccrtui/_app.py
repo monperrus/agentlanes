@@ -9,6 +9,8 @@ import re
 import subprocess
 import webbrowser
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -32,6 +34,7 @@ from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, Te
 from . import _diagnose, _restart, _terminate, _tmux, _unattached
 from ._accounts import Account
 from ._model import (
+    MAY_ASK,
     Entry,
     Json,
     Permission,
@@ -49,7 +52,9 @@ from ._model import (
     track_permission,
 )
 
-ASK_EVENTS = 20  # newest events searched for a review_ready session's last message
+# Finding an idle session's last message: the first page, the next ones, and how many. The
+# later pages are large because hundreds of `init` events may follow the message.
+ASK_EVENTS, ASK_EVENTS_MORE, ASK_PAGES = 20, 500, 10
 DIALOG_LINES = 25  # last lines of a closed slash-command dialog shown
 SENT_POLLS = (0.0, 1.0, 2.0, 4.0, 8.0)  # seconds after a send to read the transcript again
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
@@ -95,6 +100,14 @@ def render_entry(e: Entry) -> RenderableType:
     prefix, style = styles.get(e.kind, ("", ""))
     body = "" if e.kind == "turn" else e.text
     return Text(prefix, style=style) + Text(body, style="" if e.kind in ("you", "peer") else style)
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What an idle session's last message was found to ask."""
+    at: str  # the session's last_event_at when it was read
+    seq: int  # newest event read
+    asking: bool
 
 
 class Transcript(RichLog):
@@ -309,7 +322,7 @@ class RemoteSessions(App[None]):
         self.last_seq = 0
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
         self.tools: dict[str, str] = {}  # tool_use id → tool name, in `current`'s transcript
-        self.asks: dict[str, tuple[str, bool]] = {}  # review_ready id → (last_event_at, asks_you)
+        self.asks: dict[str, Asked] = {}  # session in a MAY_ASK bucket → its last message
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -423,26 +436,42 @@ class RemoteSessions(App[None]):
         return origin.host if origin else ""
 
     def _asking(self, raw: list[Json]) -> set[str]:
-        """Ids of the review_ready sessions that ask you something (`asks_you`). Reads a
-        session's last message only when it has new events since the previous poll."""
-        out = set()
-        for d in raw:
-            if (d.get("status_bucket") != "review_ready" or d.get("status") == "archived"
-                    or d.get("connection_status") != "connected"):
-                continue
-            sid, at = d["id"], d.get("last_event_at") or ""
-            if self.asks.get(sid, ("", False))[0] != at or not at:
-                pts = (d.get("external_metadata") or {}).get("post_turn_summary") or {}
-                try:
-                    evs = _api.list_events(self.http, self._creds(sid), sid, limit=ASK_EVENTS,
-                                           order="desc")
-                except (ApiError, httpx.HTTPError):
-                    continue  # retried next poll
-                self.asks[sid] = (at, asks_you(last_assistant_text(evs), pts.get("needs_action"),
-                                               d.get("status_line")))
-            if self.asks[sid][1]:
-                out.add(sid)
-        return out
+        """Ids of the sessions in a `MAY_ASK` bucket that ask you something (`asks_you`).
+        Reads a session's events only when it has new ones since the previous poll."""
+        idle = [d for d in raw if d.get("status_bucket") in MAY_ASK
+                and d.get("status") != "archived" and d.get("connection_status") == "connected"]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return {d["id"] for d, asking in zip(idle, pool.map(self._asks, idle), strict=True)
+                    if asking}
+
+    def _asks(self, d: Json) -> bool:
+        sid, at = d["id"], d.get("last_event_at") or ""
+        known = self.asks.get(sid, Asked("", -1, False))
+        if known.at != at or not at:
+            try:
+                known = self.asks[sid] = self._read_asked(sid, at, known)
+            except (ApiError, httpx.HTTPError):
+                return False  # retried next poll
+        if d["status_bucket"] != "review_ready":  # done: an id there may be a settled question
+            return known.asking
+        pts = (d.get("external_metadata") or {}).get("post_turn_summary") or {}
+        return known.asking or asks_you("", pts.get("needs_action"), d.get("status_line"))
+
+    def _read_asked(self, sid: str, at: str, known: Asked) -> Asked:
+        """Read *sid*'s events, newest first, back to its last message or to what *known*
+        already covers. An idle session that reconnects adds an `init` event each time, so
+        hundreds of them can follow the message."""
+        newest, cursor, limit = known.seq, None, ASK_EVENTS
+        for _ in range(ASK_PAGES):
+            page, cursor = _api.events_page(self.http, self._creds(sid), sid, limit, "desc",
+                                            cursor)
+            newest = max([newest, *map(seq, page)])
+            if text := last_assistant_text([e for e in page if seq(e) > known.seq]):
+                return Asked(at, newest, asks_you(text))
+            if cursor is None or any(seq(e) <= known.seq for e in page):
+                break
+            limit = ASK_EVENTS_MORE
+        return Asked(at, newest, known.asking)
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
         rows = [r for r in rows if not r.stopped or self._typing_to(r.id)]

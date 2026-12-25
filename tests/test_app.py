@@ -549,6 +549,30 @@ async def test_review_ready_session_asking_a_question_shows_as_blocked() -> None
         await until(pilot, lambda: [r.state for r in app.rows] == ["❓", "❓"])
 
 
+async def test_done_session_asking_a_question_behind_many_init_events_shows_as_blocked() -> None:
+    server = FakeServer()
+    def say(sid: str, text: str) -> None:
+        server.worker_send(sid, {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": text}]}})
+    a = server.add_session("a", status_bucket="completed", last_event_at="2026-11-02T00:00:00Z")
+    b = server.add_session("b", status_bucket="completed", last_event_at="2026-11-01T00:00:00Z",
+                           status_line="Q2.1 settled")
+    say(a, "Keys are live.\n\n- Need from you:\n  - Q9.1: rotate?")
+    say(b, "Done.\n\n- Need from you: None")
+    for _ in range(700):  # an idle session that reconnects sends `init` each time
+        server.worker_send(a, {"type": "system", "subtype": "init"})
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(a, "❓"), (b, "✅")])
+        server.worker_send(a, {"type": "system", "subtype": "init"})
+        server.sessions[a].extra["last_event_at"] = "2026-11-03T00:00:00Z"
+        await until(pilot, lambda: app.asks[a].at == "2026-11-03T00:00:00Z")
+        assert [r.state for r in app.rows] == ["❓", "✅"]  # one more init: still asking
+        say(a, "Rotated.\n\n- Need from you: None")
+        server.sessions[a].extra["last_event_at"] = "2026-11-04T00:00:00Z"
+        await until(pilot, lambda: [r.state for r in app.rows] == ["✅", "✅"])
+
+
 async def test_opening_a_session_reads_past_pages_of_init_events() -> None:
     server = FakeServer()
     sid = server.add_session("reconnects")

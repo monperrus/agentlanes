@@ -59,12 +59,12 @@ def test_last_assistant_text_is_the_newest_with_text() -> None:
     assert last_assistant_text([]) == ""
 
 
-def test_asking_review_ready_session_sorts_as_blocked() -> None:
+def test_asking_idle_session_shows_as_blocked() -> None:
     raw = [sess("done", status_bucket="completed", last_event_at="2026-11-10T00:00:00Z"),
            sess("wait", status_bucket="review_ready", last_event_at="2026-11-09T00:00:00Z"),
            sess("ask", status_bucket="review_ready", last_event_at="2026-11-01T00:00:00Z")]
     rows = select_sessions(raw, asking={"ask", "done"})
-    assert [(r.id, r.state) for r in rows] == [("done", "✅"), ("wait", "⏳"), ("ask", "❓")]
+    assert [(r.id, r.state) for r in rows] == [("done", "❓"), ("wait", "⏳"), ("ask", "❓")]
 
 
 def test_order_is_end_of_turn_not_last_event() -> None:

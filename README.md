@@ -39,9 +39,11 @@ only that file's account.
   runs it) shows its state: ❓ needs your attention (an open permission
   prompt or question, or a turn that ended asking you something), ❌ failed, ⏳ waiting on
   something it started (CI, a wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know. The state comes from Claude
-  Code's end-of-turn classifier, which files a turn that asks you something but also says
-  it will re-check on its own as waiting: a ⏳ session whose last message has a
-  question id (`Q4.1`) after "Need from you", or whose summary has one, shows as ❓.
+  Code's end-of-turn classifier, which files some turns that ask you something as waiting
+  or done: a ⏳ or ✅ session whose last message asks a question with an id (`Q4.1`) shows
+  as ❓, as does a ⏳ one whose summary has an id. A question is an id after "Need from
+  you" or, without that label, a line that starts with an id and has a "?", outside
+  "Answers". See [Stop hook](#stop-hook) to make agents ask that way.
   📦 = archived. A disconnected session is not listed (see Disconnected sessions). The third column says whose and where: `hazelbra@willow` = the account
   (its email's local part, shown with several accounts) and the host the session runs or
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
@@ -87,6 +89,21 @@ Copy: drag the mouse over the transcript, `Ctrl+C` copies the selection and says
 `$WAYLAND_DISPLAY` or `$DISPLAY` is set) and as OSC 52 to the terminal, which is what
 reaches you when the TUI runs over ssh (under tmux needs `set -s set-clipboard on`; the
 terminal must honour OSC 52 writes: kitty does by default, VTE terminals do not).
+
+## Stop hook
+
+[`ccrtui/_ending.py`](ccrtui/_ending.py), the parser of end-of-turn questions, is also a
+Claude Code Stop hook. It refuses, once per turn, an ending that asks something the parser
+does not see (a question without an id), and tells the agent the form to use. It uses only the
+standard library, so a host needs only that file. `claude -p` and SDK runs are not checked. In
+`~/.claude/settings.json`:
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 /path/to/_ending.py", "timeout": 10}]}]}}
+```
+
+It cannot see a question written as a statement ("tell me which one you want"), and the agent
+may still get the form wrong on its second try, which is let through.
 
 ## Permission prompts and questions
 
