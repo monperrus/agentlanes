@@ -77,7 +77,7 @@ class SessionRow:
 
     @property
     def where(self) -> str:
-        """`hazelbra@willow`: account and host, each left out when unknown."""
+        """`hazelbranch@willow`: account and host, each left out when unknown."""
         return "@".join(x for x in (self.account, self.host) if x)
 
     @property

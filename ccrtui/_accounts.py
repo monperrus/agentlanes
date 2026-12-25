@@ -53,7 +53,7 @@ STALE = 60  # seconds an already expired remote token is kept: its host is not r
 @dataclass(frozen=True)
 class Account:
     uuid: str
-    label: str  # short, for the session list: the email's local part
+    label: str  # short, for the session list: the email's local part, no +tag
     host: str
     dir: str  # the config dir on *host*
     creds: CredentialsSource = field(compare=False, repr=False)
@@ -64,7 +64,8 @@ class Account:
 
 
 def label_of(email: str, uuid: str) -> str:
-    return (email.split("@")[0] or uuid)[:8]
+    """`robert2` for robert2+claude@…; the uuid's first 8 characters without an email."""
+    return email.split("@")[0].split("+")[0] or uuid[:8]
 
 
 class RemoteCredentials:

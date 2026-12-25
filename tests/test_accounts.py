@@ -52,7 +52,7 @@ def test_one_account_per_uuid_this_host_first_default_dir_first(tmp_path: Path) 
     assert [(a.uuid, a.label, a.host, Path(a.dir).name) for a in accounts] == [
         ("A", "alice", "here", ".claude"),
         ("B", "robert", "here", ".claude-robert2"),
-        ("C", "hazelbra", "willow", ".claude")]
+        ("C", "hazelbranch", "willow", ".claude")]
     assert accounts[0].creds() == Credentials("default", "td-default")
     assert isinstance(accounts[2].creds, RemoteCredentials)
     assert accounts[2].creds() == Credentials("wil", "td-wil")
@@ -85,7 +85,8 @@ def test_a_dir_without_login_or_without_account_is_skipped(tmp_path: Path) -> No
 
 def test_label_falls_back_to_the_uuid() -> None:
     assert label_of("", "456d1fb7-1bfe") == "456d1fb7"
-    assert label_of("hazelbranch@x.org", "u") == "hazelbra"
+    assert label_of("hazelbranch@x.org", "u") == "hazelbranch"
+    assert label_of("robert2+claude@x.org", "u") == "robert2"
 
 
 def test_remote_credentials_are_read_again_only_near_expiry(tmp_path: Path) -> None:
