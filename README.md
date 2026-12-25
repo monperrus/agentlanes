@@ -91,7 +91,7 @@ process may still run (host down, or connected but not found), the session is no
 a message says why. To undo it: `a`, then `s` (start again).
 
 Copy: drag the mouse over the transcript, `Ctrl+C` copies the selection and says
-`📋 copied N characters`. It goes to the desktop clipboard (wl-copy, xclip or xsel, when
+`📋 copied N characters`. A line wrapped to the pane's width is copied as one line. It goes to the desktop clipboard (wl-copy, xclip or xsel, when
 `$WAYLAND_DISPLAY` or `$DISPLAY` is set) and as OSC 52 to the terminal, which is what
 reaches you when the TUI runs over ssh (under tmux needs `set -s set-clipboard on`; the
 terminal must honour OSC 52 writes: kitty does by default, VTE terminals do not).

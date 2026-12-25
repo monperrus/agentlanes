@@ -12,7 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self, cast
 
 import httpx
 from ccremote import ApiError, Credentials, CredentialsSource, _api, web_url
@@ -31,7 +31,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _diagnose, _quota, _restart, _terminate, _tmux, _unattached
+from . import _diagnose, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
 from ._accounts import Account
 from ._model import (
     MAY_ASK,
@@ -122,6 +122,21 @@ class Transcript(RichLog):
 
     following = True
 
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._written: list[tuple[int, int, RenderableType]] = []  # first row, end, content
+
+    def write(self, content: RenderableType | object, *args: Any, **kwargs: Any) -> Self:
+        start = len(self.lines)
+        super().write(content, *args, **kwargs)
+        if len(self.lines) > start:  # else deferred: written again once the size is known
+            self._written.append((start, len(self.lines), cast(RenderableType, content)))
+        return self
+
+    def clear(self) -> Self:
+        self._written.clear()
+        return super().clear()
+
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         super().watch_scroll_y(old_value, new_value)
         if new_value >= self.max_scroll_y:
@@ -146,8 +161,23 @@ class Transcript(RichLog):
         return line.apply_offsets(scroll_x, y)
 
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:
-        text = "\n".join(strip.text.rstrip() for strip in self.lines)
-        return selection.extract(text), "\n"
+        """The selected text, without the line breaks that wrapping inserted: a command
+        wider than the pane is pasted as one line."""
+        rows = [strip.text.rstrip() for strip in self.lines]
+        spans = {y: span for y in range(len(rows)) if (span := selection.get_span(y))}
+        breaks: dict[int, str] = {}
+        for start, stop, content in self._written:
+            if any(y in spans for y in range(start, stop)):
+                found = _unwrap.soft_breaks(rows[start:stop], content, self.app.console)
+                breaks.update({start + y: gap for y, gap in found.items()})
+        text = ""
+        for i, (y, (a, b)) in enumerate(spans.items()):
+            part = rows[y][a:None if b == -1 else b]
+            if i and y in breaks:
+                text += breaks[y] + part.lstrip()
+            else:
+                text += ("\n" if i else "") + part
+        return text, "\n"
 
     def selection_updated(self, selection: Selection | None) -> None:
         self._line_cache.clear()

@@ -15,11 +15,13 @@ import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from rich.text import Text
+from textual.geometry import Offset
+from textual.selection import SELECT_ALL, Selection
 from textual.widgets import DataTable, Input, RichLog, Static
 
 from ccrtui import RemoteSessions
 from ccrtui._accounts import Account
-from ccrtui._app import MessageBox
+from ccrtui._app import MessageBox, Transcript
 from ccrtui._restart import Fleet, Origin
 from ccrtui._unattached import View
 
@@ -471,6 +473,38 @@ async def test_select_transcript_with_mouse_and_copy() -> None:
         assert "copy me please" in app.clipboard  # sent as OSC 52
         assert any("copy me please" in t for t in copied), "and to the desktop clipboard"
         assert any("📋 copied" in str(n.message) for n in app._notifications)
+
+
+async def test_copy_drops_the_line_breaks_that_wrapping_inserted() -> None:
+    """A shell command wider than the pane is pasted as the one line it was, whatever
+    block it is in; the line breaks of the message itself stay."""
+    command = "cd /tmp/some/dir  && sudo install -D -m 644 " + " ".join(
+        f"/etc/systemd/system/unit{i}.service" for i in range(6)) + " && echo " + "x" * 150
+    server = FakeServer()
+    s = server.add_session("s")
+    server.worker_send(s, {"type": "assistant", "message": {"content": [{"type": "text", "text": (
+        f"- item\n\n  ```sh\n  {command}\n  echo second\n  ```\n\n"
+        "| a | b |\n|---|---|\n| " + "cell " * 40 + "| two |\n\n"
+        f"- {command.replace('  ', ' ')}\n- last item\n")}]}})
+    app = make(server)
+    async with app.run_test(size=(120, 60)) as pilot:
+        await until(pilot, lambda: "last item" in log_text(app))
+        log = app.query_one("#log", Transcript)
+        rows = [line.text for line in log.lines]
+        assert not any(command in row for row in rows), "the command is wrapped on screen"
+
+        copied = log.get_selection(SELECT_ALL)
+        assert copied is not None
+        lines = [line.strip() for line in copied[0].split("\n")]
+        assert lines[lines.index(command) + 1] == "echo second"
+        assert "• " + command.replace("  ", " ") in lines, "also after a table"
+        assert "• last item" in lines
+
+        first = next(i for i, row in enumerate(rows) if "cd /tmp" in row)
+        x = rows[first].index("sudo")
+        part = log.get_selection(Selection(Offset(x, first), Offset(9, first + 1)))
+        assert part is not None
+        assert "\n" not in part[0] and part[0] in command and part[0].startswith("sudo")
 
 
 async def test_partial_selection_inside_a_line() -> None:
