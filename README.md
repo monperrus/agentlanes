@@ -53,6 +53,12 @@ only that file's account.
   picks that option; nothing is pressed if the pane shows another prompt by then. Messages
   are typed into the pane, `/remote-control` too, which attaches the session. Archive, rename
   and open need Remote Control. Not listed with `--send-via api`, which runs no census.
+- Left, bottom: the quota of each account, read every 5 min:
+  `📊 robert2  5h  37% 2h30m  week  80% 1d4h` = how much of the 5-hour and weekly windows is
+  used (green, yellow from 50%, red from 80%) and the time left until each resets. `?` = that
+  window has reset since the last read. Grey with `⚠️ old` = the last read failed, these are the
+  figures before it; `❌` = no figures yet, and why. Same source and colors as the genmonkit
+  panel `claude-genmon.py`.
 - Right, top: the highlighted session's state, account (with several) and its
   `post_turn_summary`.
 - Right, below: its transcript, polled every `--interval` s: 📱 you (any client), 🔀 messages from
@@ -210,5 +216,6 @@ ruff check . && mypy ccrtui
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
 `ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
 `ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
+`ccrtui/_quota.py` reads and renders the accounts' quotas (formats copied from genmonkit);
 `ccrtui/_restart.py` finds where an archived session ran and starts it there;
 `ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.

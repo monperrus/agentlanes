@@ -31,7 +31,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _diagnose, _restart, _terminate, _tmux, _unattached
+from . import _diagnose, _quota, _restart, _terminate, _tmux, _unattached
 from ._accounts import Account
 from ._model import (
     MAY_ASK,
@@ -64,6 +64,7 @@ FILL_ENTRIES, FILL_PAGES = 10, 20
 DIAGNOSE_EVERY = 300  # seconds before a disconnected session's host is asked about it again
 START_GRACE = 180  # seconds a session just started has to connect before it may be archived
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
+QUOTA_EVERY = 300  # seconds between reads of the accounts' quotas
 LOOK_EVERY = 60  # seconds between looks at the pane of a session not on Remote Control
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
 
@@ -248,7 +249,9 @@ class Prompt(ModalScreen[str | None]):
 class RemoteSessions(App[None]):
     TITLE = "Claude Remote Control"
     CSS = """
-    #sessions { width: auto; max-width: 50%; height: 1fr; }
+    #left { width: auto; max-width: 50%; height: 1fr; }
+    #sessions { width: auto; max-width: 100%; height: 1fr; }
+    #quota { width: auto; max-width: 100%; height: auto; padding: 0 1; background: $boost; }
     #right { width: 1fr; height: 1fr; }
     #info { height: auto; padding: 0 1; background: $boost; }
     #pending { height: auto; padding: 0 1; background: $warning 30%; display: none; }
@@ -292,6 +295,7 @@ class RemoteSessions(App[None]):
         self.accounts: list[Account] = [Account("", "", "", "", creds)]
         self.account_of: dict[str, Account] = {}  # session id → its account
         self.account_errors: dict[str, str] = {}  # account uuid → error last shown
+        self.quotas: dict[str, _quota.Quota] = {}  # account uuid → its quota when last read
         # Reaches the hosts: starts an archived session again (`s`), ends a process (`x`)
         self.restarter = restarter
         self.starting: set[str] = set()  # sessions whose start is under way
@@ -326,7 +330,9 @@ class RemoteSessions(App[None]):
 
     def compose(self) -> ComposeResult:
         with Horizontal():
-            yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
+            with Vertical(id="left"):
+                yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
+                yield Static(id="quota")
             with Vertical(id="right"):
                 yield Static(id="info")
                 yield Static(id="pending")
@@ -343,6 +349,9 @@ class RemoteSessions(App[None]):
         t = self.query_one("#sessions", DataTable)
         t.add_columns("", "", "title", "age", "idle")
         self.action_refresh()
+        self.refresh_quotas()
+        self.set_interval(QUOTA_EVERY, self.refresh_quotas)
+        self.set_interval(60, self._show_quotas)  # the time left until each reset
         if self.find_accounts is not None:
             self.refresh_accounts()
         self.set_interval(self.interval, self.poll)
@@ -393,6 +402,27 @@ class RemoteSessions(App[None]):
         if found and found != self.accounts:
             self.accounts = found
             self._later(self.action_refresh)
+            self._later(self.refresh_quotas)
+
+    @work(thread=True, exclusive=True, group="quota")
+    def refresh_quotas(self) -> None:
+        """Read every account's quota. A failure shows in the account's line, no popup."""
+        for acct in list(self.accounts):
+            try:
+                quota = _quota.fetch(self.http, acct.creds())
+            except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
+                    subprocess.SubprocessError) as err:
+                msg = (f"{err.status} {err.reason or ''}".strip() if isinstance(err, ApiError)
+                       else str(err) or type(err).__name__)
+                quota = _quota.failed(self.quotas.get(acct.uuid), msg)
+            self.quotas[acct.uuid] = quota
+            self._later(self._show_quotas)
+
+    def _show_quotas(self) -> None:
+        several = len(self.accounts) > 1
+        self.query_one("#quota", Static).update(_quota.render(
+            [(a.label if several else "", self.quotas[a.uuid]) for a in self.accounts
+             if a.uuid in self.quotas]))
 
     @work(thread=True, exclusive=True, group="list")
     def action_refresh(self) -> None:
