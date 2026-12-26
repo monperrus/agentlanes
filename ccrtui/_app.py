@@ -112,7 +112,7 @@ class Asked:
 
 
 class Transcript(RichLog):
-    """RichLog whose text can be selected with the mouse and copied with Ctrl+C.
+    """RichLog whose text can be selected with the mouse and copied with Ctrl+G.
     Textual's RichLog renders strips without content offsets and has no
     `get_selection`, so a drag over it selects nothing.
 
@@ -309,6 +309,9 @@ class RemoteSessions(App[None]):
         Binding("shift+tab", "toggle_focus", "List/message", show=False, priority=True),
         Binding("pageup", "page(-1)", "Transcript up", show=False, priority=True),
         Binding("pagedown", "page(1)", "Transcript down", show=False, priority=True),
+        Binding("ctrl+g", "copy_selection", "Copy", show=False, priority=True),
+        # Priority: hides Textual's own Ctrl+C, which copies, in the screens and text fields
+        Binding("ctrl+c", "help_quit", show=False, priority=True, system=True),
     ]
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
@@ -404,6 +407,13 @@ class RemoteSessions(App[None]):
         except RuntimeError:  # app no longer running
             pass
 
+    def action_copy_selection(self) -> None:
+        """The selection of the focused text field, else the one made with the mouse."""
+        field = self.focused
+        if isinstance(field, (Input, TextArea)) and field.selected_text:
+            self.copy_to_clipboard(field.selected_text)
+        elif text := self.screen.get_selected_text():
+            self.copy_to_clipboard(text)
 
     def copy_to_clipboard(self, text: str) -> None:
         """OSC 52 (Textual's way: reaches a terminal that honours it, through tmux with

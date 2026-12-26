@@ -21,7 +21,7 @@ from textual.widgets import DataTable, Input, RichLog, Static
 
 from ccrtui import RemoteSessions
 from ccrtui._accounts import Account
-from ccrtui._app import MessageBox, Transcript
+from ccrtui._app import MessageBox, Prompt, Transcript
 from ccrtui._restart import Fleet, Origin
 from ccrtui._unattached import View
 
@@ -470,9 +470,50 @@ async def test_select_transcript_with_mouse_and_copy() -> None:
         assert "copy me please" in (app.screen.get_selected_text() or "")
         await pilot.press("ctrl+c")
         await pilot.pause()
+        assert not copied and not app.clipboard, "Ctrl+C does not copy"
+        await pilot.press("ctrl+g")
+        await pilot.pause()
         assert "copy me please" in app.clipboard  # sent as OSC 52
         assert any("copy me please" in t for t in copied), "and to the desktop clipboard"
         assert any("📋 copied" in str(n.message) for n in app._notifications)
+
+
+async def test_ctrl_g_copies_from_the_message_box_and_the_dialogs() -> None:
+    server = FakeServer()
+    server.add_session("s")
+    app = make(server)
+    copied: list[str] = []
+
+    def desktop(text: str) -> bool:
+        copied.append(text)
+        return True
+    app.desktop_clipboard = desktop
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("ctrl+g")
+        await pilot.pause()
+        assert not copied, "nothing selected, nothing copied"
+
+        box = app.query_one("#msg", MessageBox)
+        box.focus()
+        box.text = "my draft"
+        box.select_all()
+        await pilot.pause()
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert not copied
+        await pilot.press("ctrl+g")
+        await pilot.pause()
+        assert copied == ["my draft"] and box.text == "my draft"
+
+        app.push_screen(Prompt("Title?", "old title"))
+        await pilot.pause()
+        app.screen.query_one("#answer", Input).select_all()
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert copied == ["my draft"]
+        await pilot.press("ctrl+g")
+        await pilot.pause()
+        assert copied == ["my draft", "old title"]
 
 
 async def test_copy_drops_the_line_breaks_that_wrapping_inserted() -> None:
