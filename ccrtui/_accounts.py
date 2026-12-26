@@ -3,7 +3,9 @@
 An account sees only its own Remote Control sessions, so the TUI lists each one's. A Claude
 Code config dir (`~/.claude`, or any `~/.claude*` used as CLAUDE_CONFIG_DIR) holds one
 login: `.credentials.json` (OAuth and trusted-device tokens) and, for its account,
-`.claude.json` (`~/.claude.json` for `~/.claude`) `oauthAccount`. An account logged in on
+`.claude.json` `oauthAccount`. For `~/.claude`, that file is in it when Claude Code runs with
+CLAUDE_CONFIG_DIR set to it, and is `~/.claude.json` when it runs without: the first is
+preferred, as the second may be blocked or stale. An account logged in on
 this host is read from its file; one logged in only on another host is read from there
 over ssh, on demand. Tokens are never refreshed here: that rotates the refresh token and
 logs that Claude Code out. A host whose Claude Code does not run lets its token expire.
@@ -35,11 +37,14 @@ dirs = sorted(d.rstrip("/") for d in glob.glob(home + "/.claude*/"))
 for d in sorted(dirs, key=lambda d: d != home + "/.claude"):  # the default dir first
     if not os.path.isfile(d + "/.credentials.json"):
         continue
-    cfg = home + "/.claude.json" if d == home + "/.claude" else d + "/.claude.json"
-    try:
-        a = json.load(open(cfg)).get("oauthAccount") or {}
-    except (OSError, ValueError, AttributeError):
-        a = {}
+    a = {}
+    for cfg in [d + "/.claude.json"] + ([home + "/.claude.json"] if d == home + "/.claude" else []):
+        try:
+            a = json.load(open(cfg)).get("oauthAccount") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if a.get("accountUuid"):
+            break
     if a.get("accountUuid"):
         out.append({"dir": d, "account": a["accountUuid"], "email": a.get("emailAddress") or "",
                     "org": a.get("organizationUuid") or ""})

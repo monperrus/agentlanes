@@ -83,6 +83,16 @@ def test_a_dir_without_login_or_without_account_is_skipped(tmp_path: Path) -> No
     assert discover([], fleet_run({"here": here}), "here") == []
 
 
+def test_the_default_dir_is_found_when_its_account_is_inside_it(tmp_path: Path) -> None:
+    here = tmp_path / "here"
+    login(here, ".claude", "STALE")
+    inside = {"oauthAccount": {"accountUuid": "A", "emailAddress": "alice@example.com"}}
+    (here / ".claude" / ".claude.json").write_text(json.dumps(inside))
+    assert [a.uuid for a in discover([], fleet_run({"here": here}), "here")] == ["A"]
+    (here / ".claude.json").write_text("DO NOT USE THIS FILE")  # blocked, as on ash
+    assert [a.uuid for a in discover([], fleet_run({"here": here}), "here")] == ["A"]
+
+
 def test_label_falls_back_to_the_uuid() -> None:
     assert label_of("", "456d1fb7-1bfe") == "456d1fb7"
     assert label_of("hazelbranch@x.org", "u") == "hazelbranch"

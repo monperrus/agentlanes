@@ -124,7 +124,7 @@ def test_start_script_resumes_in_tmux_with_a_login_shell_and_no_inherited_identi
     inner = shlex.split(argv[6])
     assert inner[0] == "env" and "CLAUDE_CODE_CHILD_SESSION" in inner
     assert inner[-3:-1] == ["bash", "-lc"]
-    assert shlex.split(inner[-1]) == ["exec", "claude", "--resume", "f11e", "--remote-control",
+    assert shlex.split(inner[-1].partition("; fi; ")[2]) == ["exec", "claude", "--resume", "f11e", "--remote-control",
                                       "emotions", "--dangerously-skip-permissions"]
 
 
@@ -244,3 +244,21 @@ def test_start_under_the_default_dir_unsets_an_inherited_config_dir(tmp_path: Pa
     _, argv = run_start(tmp_path, Origin("h", "/home/m/emo", "f11e"), ME, ME)
     inner = shlex.split(argv[6])
     assert "CLAUDE_CONFIG_DIR" in inner and inner[inner.index("CLAUDE_CONFIG_DIR") - 1] == "-u"
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_start_under_the_default_dir_names_it_only_where_it_holds_its_claude_json(
+        tmp_path: Path, inside: bool) -> None:
+    if inside:  # ~/.claude.json is then blocked, and claude without the variable stops there
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"accountUuid": ME}}))
+    r, argv = run_start(tmp_path, Origin("h", "/home/m/emo", "f11e"), OTHER if inside else ME, ME)
+    assert r.returncode == 0, r.stderr
+    (tmp_path / "bin" / "claude").write_text('#!/bin/sh\necho "DIR=$CLAUDE_CONFIG_DIR"\n')
+    (tmp_path / "bin" / "claude").chmod(0o755)
+    cmd = shlex.split(argv[6])
+    cmd[-2] = "-c"  # a login shell would reset the PATH that finds the stub
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    out = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True).stdout
+    assert out == (f"DIR={tmp_path / '.claude'}\n" if inside else "DIR=\n")

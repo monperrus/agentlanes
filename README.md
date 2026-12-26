@@ -18,7 +18,7 @@ token: transcripts, interrupts, answers and archiving require it); see Accounts.
 An account sees only its own Remote Control sessions, so the TUI lists every account
 Claude Code is logged in as: each config dir (`~/.claude`, or any `~/.claude*` used as
 `CLAUDE_CONFIG_DIR`) holding a `.credentials.json`, with its account in `.claude.json`
-`oauthAccount` (`~/.claude.json` for `~/.claude`). This host's dirs come first (`~/.claude`
+`oauthAccount` (for `~/.claude` without one, in `~/.claude.json`). This host's dirs come first (`~/.claude`
 before the others), then the census hosts', over ssh; one account is used through the
 first dir found. Accounts are found again after each census, which may know new hosts;
 an account stays while its host misses the census or does not answer, and goes once
@@ -191,8 +191,8 @@ archived again. A notification says how the start went (host, tmux session, or w
 is refused while a process still runs the conversation: that would be a second Claude Code on
 it. A started session has 3 minutes to connect before it may be archived again.
 
-It runs under the config dir holding the transcript (`CLAUDE_CONFIG_DIR`, unset for
-`~/.claude`): `--resume` finds a transcript only there. And only when that dir is logged
+It runs under the config dir holding the transcript (`CLAUDE_CONFIG_DIR`; for
+`~/.claude`, set only where it holds a `.claude.json`): `--resume` finds a transcript only there. And only when that dir is logged
 in as the account that owns the session (the `ownerAccountUuid` of the transcript's line
 bound to that `cse_` id, against the dir's `.claude.json` `oauthAccount`): logged in as
 another account, the resumed conversation would become that account's session. The TUI

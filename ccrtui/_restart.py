@@ -113,7 +113,8 @@ _ACCOUNT_PY = ("import json, sys; d = json.load(open(sys.argv[1])); "
 
 def start_script(cse: str, origin: Origin, title: str, name: str) -> str:
     """`tmux new-session` running `claude --resume` in a login shell (PATH as in a terminal),
-    under the config dir holding the transcript (CLAUDE_CONFIG_DIR, unset for ~/.claude),
+    under the config dir holding the transcript (CLAUDE_CONFIG_DIR; for ~/.claude, set where
+    it holds a .claude.json, else unset: Claude Code then uses ~/.claude.json),
     with the identity of any Claude session around unset.
 
     Only when that config dir is logged in as the account that owns the session
@@ -126,13 +127,17 @@ def start_script(cse: str, origin: Origin, title: str, name: str) -> str:
                          "--dangerously-skip-permissions"])
     env = [x for v in SESSION_ENV for x in ("-u", v)]
     env += [f"CLAUDE_CONFIG_DIR={origin.config}"] if origin.config else ["-u", "CLAUDE_CONFIG_DIR"]
-    cmd = shlex.join(["env", *env, "bash", "-lc", f"exec {claude}"])
+    default = "" if origin.config else (
+        'if [ -f "$HOME/.claude/.claude.json" ]; then export CLAUDE_CONFIG_DIR="$HOME/.claude"; fi; ')
+    cmd = shlex.join(["env", *env, "bash", "-lc", f"{default}exec {claude}"])
     tmux = shlex.join(["tmux", "new-session", "-d", "-s", name, "-c", origin.cwd, cmd])
     if origin.config:
         cfg, login = shlex.quote(origin.config), shlex.quote(origin.config + "/.claude.json")
         shown = origin.config
     else:
-        cfg, login, shown = '"$HOME/.claude"', '"$HOME/.claude.json"', "~/.claude"
+        cfg, shown = '"$HOME/.claude"', "~/.claude"
+        login = ('"$([ -f "$HOME/.claude/.claude.json" ] && echo "$HOME/.claude/.claude.json" '
+                 '|| echo "$HOME/.claude.json")"')
     transcript = f'{cfg}/projects/*/{shlex.quote(origin.session + ".jsonl")}'
     return (f"where={shlex.quote(shown)}; f=$(ls {transcript} 2>/dev/null | head -n1); "
             f"""owner=$([ -n "$f" ] && grep -F '"bridgeSessionId":"{cse}"' "$f" | """
