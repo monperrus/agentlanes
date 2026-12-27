@@ -18,6 +18,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from ._model import Entry, SessionRow, _clip, tool_summary
 from ._restart import Run, on_host
@@ -28,7 +29,6 @@ CODEX_QUEUE_SCHEME = "codex-queue://"
 CODEX_ROLLOUT_MEANS = "codex-rollout"
 JOURNAL_MEANS = "agentknit-journal"
 CONTROL_SCHEME = "agentknit-control://"
-CONTROL_MEANS = "agentknit-control"  # read entry: the control socket's path on its host
 TAIL = 256 * 1024  # bytes of a transcript file read per poll
 LANE_ACTIONS = frozenset({"send"})  # what a lane serves; every other key is Claude-only
 
@@ -227,13 +227,18 @@ def agentknit_targets(cards: list[Json]) -> dict[str, Target]:
         ctl = next((u for u in urls if u.startswith(CONTROL_SCHEME)), None)
         if ctl is None:
             continue
-        sid = ctl.removeprefix(CONTROL_SCHEME).rpartition("/")[2]
+        # `agentknit-control://host/user/<socket path>`: the URL's path is `/user/<socket path>`
+        # (the socket's path starts with `/`, so the two stand back to back), and the socket's
+        # last segment names the session (`<sid>_control.sock`, or `control.sock` in a session
+        # dir: then the card's own `session` says which)
+        user, _, path = unquote(urlsplit(ctl).path).lstrip("/").partition("/")
+        control = path if user and path.startswith("/") else ""
+        sid = (x.get("session") or path.rpartition("/")[2].removesuffix("_control.sock"))
         reads = [r for r in x.get("read") or [] if isinstance(r, dict)]
         journal = next((r.get("address", "") for r in reads
                         if r.get("means") == JOURNAL_MEANS), "")
-        # the interface URL names the session, the read entry says where its socket is
-        control = next((r.get("address", "") for r in reads
-                        if r.get("means") == CONTROL_MEANS), "")
+        if not control or not sid:
+            continue
         out[f"agentknit-{sid}"] = Target(
             id=f"agentknit-{sid}", title=c.get("name") or sid, host=x.get("host") or "",
             cwd=x.get("cwd") or "", thread=sid, journal=journal, control=control,

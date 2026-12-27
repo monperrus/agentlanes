@@ -51,8 +51,9 @@ CODEX_CARD = card("watch", "codex", "ash",
                   "tmux://ash/hud:5.0?pane=%25986&socket=%2Ftmp%2Ftmux-1001%2Fdefault",
                   f"codex-queue://ash/robert/{THREAD}",
                   read=(("codex-rollout", ROLLOUT),))
-AK_CARD = card("hud", "agentknit", "ash", f"agentknit-control://ash/robert/{SID}",
-               read=(("agentknit-journal", JOURNAL), ("agentknit-control", SOCKET)))
+AK_URL = f"agentknit-control://ash/robert/{SOCKET}"  # as agents.py writes it: the socket's path
+AK_CARD = card("hud", "agentknit", "ash", AK_URL,
+               read=(("agentknit-journal", JOURNAL),))
 
 
 class Host:
@@ -159,6 +160,20 @@ def test_targets_come_from_the_cards() -> None:
         journal=JOURNAL, control=SOCKET,
         started_at="2026-12-27T17:00:00+0100")}
     assert codex_targets([AK_CARD]) == {} and agentknit_targets([CODEX_CARD]) == {}
+
+
+def test_an_agentknit_target_needs_the_socket_path_and_the_session() -> None:
+    # the URL names the socket by its path: without it there is nothing to talk to
+    bare = card("hud", "agentknit", "ash", f"agentknit-control://ash/robert/{SID}")
+    assert agentknit_targets([bare]) == {}
+    # a socket in a session dir (`control.sock`): the card's own session says which one
+    in_dir = card("hud", "agentknit", "ash", "agentknit-control://ash/robert//tmp/s/control.sock")
+    assert agentknit_targets([in_dir]) == {f"agentknit-{SID}": _lanes.Target(
+        id=f"agentknit-{SID}", title="hud", host="ash", cwd="/home/m/hud", thread=SID,
+        journal="", control="/tmp/s/control.sock", started_at="2026-12-27T17:00:00+0100")}
+    # the path is percent-encoded, as a URL is
+    quoted = card("hud", "agentknit", "ash", "agentknit-control://ash/robert//tmp/s%20x/a_control.sock")
+    assert agentknit_targets([quoted])[f"agentknit-{SID}"].control == "/tmp/s x/a_control.sock"
 
 
 def test_a_card_without_its_rollout_is_no_codex_target() -> None:
