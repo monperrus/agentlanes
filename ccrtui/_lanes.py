@@ -9,8 +9,11 @@ socket. `PROTOCOL.md` is the reference of what is spoken on each.
 
 from __future__ import annotations
 
+import glob
 import json
+import os
 import shlex
+import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -113,6 +116,25 @@ def codex_entries(lines: list[str]) -> list[Entry]:
     return out
 
 
+def _codex_exe() -> list[str]:
+    """The real Codex CLI, not a wrapper around it: a wrapper (agent-workflow's ~/bin/codex) adds
+    flags a queue command does not need. WAKE_CODEX (a command line) overrides."""
+    if override := os.environ.get("WAKE_CODEX"):
+        return shlex.split(override)
+    node = shutil.which("node")
+    for pattern in ("~/no-backup/npm/lib/node_modules/@openai/codex/bin/codex.js",
+                    "~/.npm-global/lib/node_modules/@openai/codex/bin/codex.js",
+                    "/usr/lib/node_modules/@openai/codex/bin/codex.js",
+                    "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"):
+        for js in glob.glob(os.path.expanduser(pattern)):
+            if node:
+                return [node, js]
+    for exe in (os.path.expanduser("~/.local/bin/codex"), shutil.which("codex")):
+        if exe and os.access(exe, os.X_OK):
+            return [exe]
+    return ["codex"]
+
+
 def codex_targets(cards: list[Json]) -> dict[str, Target]:
     """A `codex-<thread>` target for every card with a `codex-queue` interface."""
     out: dict[str, Target] = {}
@@ -161,7 +183,7 @@ class CodexLane:
         if t is None:
             raise LookupError(f"{sid} is not a Codex session of the last census")
         self.run(on_host(t.host, shlex.join(
-            ["codex", "queue", "--thread", t.thread, "--message", text, "--resume"]), self.here))
+            [*_codex_exe(), "queue", "--thread", t.thread, "--message", text, "--resume"]), self.here))
         return "queued"
 
 

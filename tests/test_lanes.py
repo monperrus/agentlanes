@@ -177,8 +177,17 @@ def test_codex_lane_reads_the_rollout_and_queues_a_message() -> None:
     assert host.ran[-1][:3] == ["ssh", "-o", "BatchMode=yes"]  # cedar → ash
     assert shlex.split(host.ran[-1][-1])[:3] == ["tail", "-c", str(_lanes.TAIL)]
     assert lane.send(f"codex-{THREAD}", "go on") == "queued"
-    assert shlex.split(host.ran[-1][-1]) == ["codex", "queue", "--thread", THREAD, "--message",
-                                             "go on", "--resume"]
+    assert shlex.split(host.ran[-1][-1])[-6:] == ["queue", "--thread", THREAD, "--message", "go on", "--resume"]
+
+
+def test_codex_send_uses_the_real_cli_not_a_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = Host({})
+    monkeypatch.setenv("WAKE_CODEX", "/opt/codex --profile x")
+    lane = CodexLane(lambda: [CODEX_CARD], host, "ash")
+    lane.rows()
+    lane.send(f"codex-{THREAD}", "go on")
+    assert shlex.split(host.ran[-1][-1]) == ["/opt/codex", "--profile", "x", "queue", "--thread", THREAD,
+                                             "--message", "go on", "--resume"]
     assert lane.read("codex-none") == []
     with pytest.raises(LookupError):
         lane.send("codex-none", "x")
@@ -264,7 +273,7 @@ async def test_a_codex_session_is_listed_read_and_sent_over_its_lane() -> None:
         app._open(sid)
         await until(pilot, lambda: "earlier" in log_text(app))
         await pilot.press("m", *"go on", "enter")
-        await until(pilot, lambda: any("codex queue" in a[-1] for a in host.ran))
+        await until(pilot, lambda: any("queue --thread" in a[-1] for a in host.ran))
         assert app.outbox == {sid: ["go on"]}  # until its transcript shows it
         assert not [e for e in server.sessions[claude].inbound if e["event_type"] == "user"]
 
