@@ -19,6 +19,14 @@ again (`s`), open on claude.ai (`o`), and the answers to permission prompts and 
 (`y`, `n`). A lane session is never archived by the TUI and leaves the list when the census
 no longer lists it.
 
+## Activity and state
+
+Every 15 s and after each census, one `stat` per host gives when each transcript file was last
+written: that is the session's latest activity, which orders the lane sessions and fills their
+`idle` column. A transcript written to since the last look is read again: ⚙️ while its turn
+runs, ❓ when the turn ended with a question that has an id, else ✅. A session whose host does
+not answer keeps what was last seen of it; one never seen is placed by its start and shows ⚙️.
+
 ## The census card
 
 Both lanes find their sessions in the agent cards of the fleet census
@@ -149,5 +157,6 @@ one. It cannot interrupt a turn.
 - A turn that runs many tools can fill the 256 KiB read with tool calls and results alone.
   The transcript then shows no text until the turn ends.
 - The model of a Codex session is not shown: the census card does not carry it.
-- A lane session shows ⚙️ running whatever it does: the TUI does not read whether it is busy.
+- A lane session shows ❓ only for a question with an id (`Q4.1`) in the last message of its
+  ended turn. One that waits on a permission prompt in the middle of a turn shows ⚙️.
 - A message that fails to send is given back to the message box, with the reason.

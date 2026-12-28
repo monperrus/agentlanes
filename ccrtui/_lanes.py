@@ -12,12 +12,15 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from ._model import Entry, SessionRow, _clip, tool_summary
+from ._model import Entry, SessionRow, _clip, _instant, asks_you, tool_summary
 from ._restart import Run, on_host
 from ._tmux import Pane, pane_of
 
@@ -93,7 +96,7 @@ def _typed(p: Json) -> bool:
 
 def codex_entries(lines: list[str]) -> list[Entry]:
     """Transcript entries from rollout lines: `response_item` records (`message`,
-    `function_call`, `custom_tool_call` and their outputs) and the `task_complete` event."""
+    `function_call`, `custom_tool_call` and their outputs) and the events that end a turn."""
     out: list[Entry] = []
     for line in lines:
         try:
@@ -118,7 +121,7 @@ def codex_entries(lines: list[str]) -> list[Entry]:
             raw = p.get("output")
             text = _texts(raw, ("input_text", "output_text")) if isinstance(raw, list) else str(raw)
             out.append(Entry("result", _clip(text, 3)))
-        elif r.get("type") == "event_msg" and t == "task_complete":
+        elif r.get("type") == "event_msg" and t in ("task_complete", "turn_aborted"):
             out.append(Entry("turn", ""))
     return out
 
@@ -345,3 +348,82 @@ class AgentknitLane(Lane):
 def lanes(run: Run, here: str) -> list[Lane]:
     """Both lanes, each fed with the cards of each census the app runs."""
     return [CodexLane(run, here), AgentknitLane(run, here)]
+
+
+# --- latest activity ---------------------------------------------------------------
+
+def last_activity(run: Run, here: str, targets: Iterable[Target]) -> dict[str, str]:
+    """Row id → ISO time its transcript file was last written: a harness appends to it at each
+    step of a turn. One command per host, in parallel; a session whose host does not answer, or
+    whose file is gone, is left out."""
+    by_host: dict[str, dict[str, str]] = {}  # host → transcript path → row id
+    for t in targets:
+        if t.journal:
+            by_host.setdefault(t.host, {})[t.journal] = t.id
+
+    def ask(host: str) -> dict[str, str]:
+        ids = by_host[host]
+        # `; true`: one missing file must not lose the times of the others
+        # `%.Y`, not `%Y`: a write in the same second as a look would go unseen
+        script = shlex.join(["stat", "-c", "%.Y %n", "--", *ids]) + " 2>/dev/null; true"
+        try:
+            out = run(on_host(host, script, here))
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        found = (line.partition(" ") for line in out.splitlines())
+        return {ids[path]: datetime.fromtimestamp(float(at), UTC).isoformat()
+                for at, _, path in found if path in ids}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {sid: at for times in pool.map(ask, by_host) for sid, at in times.items()}
+
+
+@dataclass(frozen=True)
+class Seen:
+    """What a lane session's transcript file last showed."""
+
+    at: str  # ISO time of its latest activity
+    status: str  # as `SessionRow.worker_status`: running, idle, requires_action
+
+
+def status_of(entries: list[Entry]) -> str:
+    """`running` until the turn ends; then `requires_action` when that turn's last message asks
+    a question with an id (`asks_you`), else `idle`."""
+    if not entries or entries[-1].kind != "turn":
+        return "running"
+    for e in reversed(entries[:-1]):
+        if e.kind in ("turn", "you"):  # the turn before, or your message: this one said nothing
+            break
+        if e.kind == "assistant":
+            return "requires_action" if asks_you(e.text) else "idle"
+    return "idle"
+
+
+def look(lanes: Iterable[Lane], known: Mapping[str, Seen]) -> dict[str, Seen]:
+    """What every lane session shows now. A transcript is read only when it was written to since
+    *known*; a session that cannot be read now keeps what is known of it."""
+    owner = {sid: (lane, t) for lane in lanes for sid, t in list(lane.targets.items())}
+    if not owner:
+        return {}
+    lane = next(iter(owner.values()))[0]
+    times = last_activity(lane.run, lane.here, [t for _, t in owner.values()])
+
+    def one(sid: str) -> Seen | None:
+        seen, at = known.get(sid), times.get(sid)
+        if at is None or (seen is not None and seen.at == at):
+            return seen
+        try:
+            return Seen(at, status_of(owner[sid][0].read(sid)))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return seen or Seen(at, "running")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {sid: s for sid, s in zip(owner, pool.map(one, owner), strict=True) if s}
+
+
+def by_activity(rows: Iterable[SessionRow], seen: Mapping[str, Seen]) -> list[SessionRow]:
+    """The rows of all lanes together, the latest activity first, with what was *seen* of each.
+    One whose activity is not known is placed by its start."""
+    known = [replace(r, last_event_at=s.at, worker_status=s.status) if (s := seen.get(r.id)) else r
+             for r in rows]
+    return sorted(known, key=lambda r: _instant(r.last_event_at or r.created_at), reverse=True)

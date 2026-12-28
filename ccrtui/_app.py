@@ -36,6 +36,7 @@ from . import _bridge, _diagnose, _lanes, _quota, _restart, _terminate, _tmux, _
 from ._accounts import Account
 from ._model import (
     MAY_ASK,
+    NEEDS_YOU,
     Entry,
     Json,
     Permission,
@@ -65,6 +66,7 @@ FILL_ENTRIES, FILL_PAGES = 10, 20
 DIAGNOSE_EVERY = 300  # seconds before a disconnected session's host is asked about it again
 START_GRACE = 180  # seconds a session just started has to connect before it may be archived
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
+ACTIVITY_EVERY = 15  # seconds between looks at when the lane sessions were last active
 QUOTA_EVERY = 300  # seconds between reads of the accounts' quotas
 LOOK_EVERY = 60  # seconds between looks at the pane of a session not on Remote Control
 ATTACHED = ("result", "error")  # stick to the tool call above; every other entry gets a blank line
@@ -327,6 +329,7 @@ class RemoteSessions(App[None]):
         # sessions, read from the file it writes, sent to over what it speaks (`_lanes`).
         # They list from the cards of each census (`_found_unattached`), never one of their own.
         self.lanes = lanes or []
+        self.lane_seen: dict[str, _lanes.Seen] = {}  # lane row id → what its transcript showed
         # Every account's sessions are listed; each session is driven with its account's
         # credentials. *creds* serves until *accounts* (discovery, rerun after each census,
         # given the accounts known so far) finds any; without it, *creds* is the only account.
@@ -401,6 +404,9 @@ class RemoteSessions(App[None]):
         if self.find_panes is not None:
             self.refresh_panes()
             self.set_interval(PANES_EVERY, self.refresh_panes)
+        if self.lanes:
+            self.refresh_activity()
+            self.set_interval(ACTIVITY_EVERY, self.refresh_activity)
 
     # --- data ----------------------------------------------------------------
 
@@ -565,7 +571,9 @@ class RemoteSessions(App[None]):
         if not self.show_archived:  # first: claude.ai and the phone do not show them
             rows = [_unattached.row(u, v) for u in self.unattached.values()
                     if not ((v := self.views.get(u.id)) and v.gone)] + rows
-            rows = [r for lane in self.lanes for r in lane.rows()] + rows
+            rows = _lanes.by_activity((r for lane in self.lanes for r in lane.rows()),
+                                      self.lane_seen) + rows
+            rows.sort(key=lambda r: r.state != NEEDS_YOU)  # stable: each part keeps its order
         t = self.query_one("#sessions", DataTable)
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
@@ -842,6 +850,17 @@ class RemoteSessions(App[None]):
         """The lane that serves *sid*, None for a Claude session."""
         return next((l for l in self.lanes if sid in l.targets), None)
 
+    @work(thread=True, exclusive=True, group="activity")
+    def refresh_activity(self) -> None:
+        """When each lane session was last active and whether it asks you something; the list
+        is ordered again if that changed."""
+        self._later(self._found_activity, _lanes.look(self.lanes, dict(self.lane_seen)))
+
+    def _found_activity(self, seen: dict[str, _lanes.Seen]) -> None:
+        if seen != self.lane_seen:
+            self.lane_seen = seen
+            self.action_refresh()
+
     @work(thread=True, group="events")
     def _read_lane(self, lane: _lanes.Lane, sid: str) -> None:
         """Show *sid*'s transcript from the file its harness writes, whole each time: the
@@ -961,6 +980,8 @@ class RemoteSessions(App[None]):
         self.views = {k: v for k, v in self.views.items() if k in found and not v.gone}
         for lane in self.lanes:  # the same census: what each other harness runs
             lane.feed(self.restarter.last_cards if self.restarter else [])
+        if self.lanes:
+            self.refresh_activity()
         if found or self.lanes:
             self.poll()
 

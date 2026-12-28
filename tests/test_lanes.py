@@ -67,12 +67,15 @@ class Host:
     def __init__(self, files: dict[str, str], reply: str = '{"ok": true}\n') -> None:
         self.files, self.reply = files, reply
         self.ran: list[list[str]] = []
+        self.times: dict[str, int] = {}  # transcript path → mtime
 
     def __call__(self, argv: list[str]) -> str:
         self.ran.append(argv)
         script = argv[-1]
         if "socket.socket" in script:  # the control socket request
             return self.reply
+        if "stat -c" in script:
+            return "".join(f"{at} {f}\n" for f, at in self.times.items() if f in script)
         if "tail -c" not in script:  # a send: nothing to answer
             return ""
         path = next((f for f in self.files if f in script), "")
@@ -462,7 +465,7 @@ async def test_a_claude_only_key_is_refused_on_a_lane_session() -> None:
         await until(pilot, lambda: said(app, "no interrupt over this lane"))
         await pilot.press("e")
         await until(pilot, lambda: said(app, "this key is for Claude sessions only"))
-        assert host.ran == []
+        assert not [a for a in host.ran if "stat -c" not in a[-1]]  # only the look at its activity
 
 
 async def test_a_failed_send_on_a_lane_gives_the_text_back() -> None:
@@ -524,7 +527,7 @@ async def test_y_and_n_are_refused_on_a_lane_session() -> None:
         await pilot.press("n")
         await until(pilot, lambda: sum("this key is for Claude sessions only" in str(n.message)
                                        for n in app._notifications) == 2)
-        assert host.ran == []
+        assert not [a for a in host.ran if "stat -c" not in a[-1]]  # only the look at its activity
 
 
 async def test_start_is_refused_on_a_lane_session(tmp_path: Path) -> None:
@@ -598,3 +601,101 @@ def test_no_usable_remembered_census_is_an_empty_one(tmp_path: Path, text: str |
     if text is not None:
         (tmp_path / "census.json").write_text(text)
     assert Fleet(cards=list, state=tmp_path / "origins.json").remembered_cards() == []
+
+
+# --- order and state ---------------------------------------------------------------
+
+def turn(text: str) -> str:
+    """An agentknit journal whose one turn ended on *text*."""
+    return rollout({"type": "turn_start", "task": "x"},
+                   {"type": "message", "msg": {"role": "assistant", "content": text}},
+                   {"type": "turn_end"})
+
+
+def ak(name: str, host: str = "ash") -> tuple[Json, str]:
+    """A card of an agentknit session *name*, and its journal's path."""
+    c = card(name, "agentknit", host, f"agentknit-control://{host}/robert//s/{name}_control.sock",
+             read=(("agentknit-journal", f"/s/{name}_journal.jsonl"),))
+    c["x-fleet"]["session"] = name
+    return c, f"/s/{name}_journal.jsonl"
+
+
+ASKS = "Need from you:\n- Q2.1: merge?"
+
+
+@pytest.mark.parametrize(("kinds", "status"), [
+    ([], "running"),
+    ([("you", "x")], "running"),
+    ([("you", "x"), ("assistant", ASKS)], "running"),  # the turn still runs
+    ([("you", "x"), ("assistant", ASKS), ("turn", "")], "requires_action"),
+    ([("you", "x"), ("assistant", "Done."), ("turn", "")], "idle"),
+    ([("assistant", ASKS), ("turn", ""), ("you", "yes"), ("turn", "")], "idle"),  # answered
+    ([("assistant", ASKS), ("turn", ""), ("you", "yes")], "running"),
+])
+def test_status_of_a_transcript(kinds: list[tuple[str, str]], status: str) -> None:
+    assert _lanes.status_of([_lanes.Entry(k, t) for k, t in kinds]) == status
+
+
+def test_an_aborted_codex_turn_has_ended() -> None:
+    lines = rollout(event({"type": "turn_aborted", "reason": "interrupted"})).splitlines()
+    assert _lanes.status_of(codex_entries(lines)) == "idle"
+
+
+def test_last_activity_is_the_files_mtime(tmp_path: Path) -> None:
+    """Run for real: a missing file and a name with a space lose no other time."""
+    files = [tmp_path / "a.jsonl", tmp_path / "gone.jsonl", tmp_path / "b c.jsonl"]
+    for f, at in ((files[0], 1_000_000.25), (files[2], 2_000_000)):
+        f.write_text("{}")
+        os.utime(f, (at, at))
+    targets = [_lanes.Target(f.stem, f.stem, "h", "/", f.stem, str(f)) for f in files]
+    run = lambda argv: subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    assert _lanes.last_activity(run, "h", targets) == {
+        "a": "1970-01-12T13:46:40.250000+00:00", "b c": "1970-01-24T03:33:20+00:00"}
+
+
+def test_look_reads_only_what_changed_and_keeps_what_it_cannot_reach() -> None:
+    (a, fa), (b, fb) = ak("a"), ak("b", "willow")
+    host = Host({fa: turn("Done."), fb: turn(ASKS)})
+    host.times = {fa: 100, fb: 200}
+    lane = AgentknitLane(host, "ash")
+    lane.feed([a, b])
+    seen = _lanes.look([lane], {})
+    assert {k: v.status for k, v in seen.items()} == {
+        "agentknit-a": "idle", "agentknit-b": "requires_action"}
+    host.ran.clear()
+    del host.times[fb]  # willow no longer answers
+    assert _lanes.look([lane], seen) == seen
+    assert not [r for r in host.ran if "tail -c" in r[-1]]
+    assert len(host.ran) == 2  # one command per host
+
+
+async def test_the_list_is_ordered_by_activity_with_what_needs_you_on_top() -> None:
+    server = FakeServer()
+    server.add_session("claude-asks", connection_status="connected", status_bucket="blocked",
+                       last_event_at="2026-11-01T00:00:00Z")
+    server.add_session("claude-done", connection_status="connected", status_bucket="completed",
+                       last_event_at="2026-12-28T00:00:00Z")
+    (old, f_old), (new, f_new), (asks, f_asks) = ak("old"), ak("new"), ak("asks")
+    host = Host({f_old: turn("Done."), f_new: turn("Done."), f_asks: turn(ASKS),
+                 ROLLOUT: rollout(event({"type": "task_complete"}))})
+    host.times = {f_asks: 100, f_old: 200, ROLLOUT: 300, f_new: 400}
+    cx, agentknit = _lanes.lanes(host, "ash")
+    cx.feed([CODEX_CARD])
+    agentknit.feed([old, asks, new])
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         lanes=[cx, agentknit])
+
+    def titles() -> list[str]:
+        return [r.title for r in app.rows]
+    async with app.run_test(size=(160, 40)) as pilot:
+        await until(pilot, lambda: titles() == [
+            "asks", "claude-asks", "new", "watch", "old", "claude-done"])
+        host.times[f_old] = 500  # it works again: now the latest of the lanes
+        app.refresh_activity()
+        await until(pilot, lambda: titles() == [
+            "asks", "claude-asks", "old", "new", "watch", "claude-done"])
+        host.files[f_asks] += rollout({"type": "turn_start", "task": "yes"})  # you answered
+        host.times[f_asks] = 600
+        app.refresh_activity()
+        await until(pilot, lambda: titles() == [
+            "claude-asks", "asks", "old", "new", "watch", "claude-done"])
