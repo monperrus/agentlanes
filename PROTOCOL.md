@@ -61,8 +61,10 @@ in the card is listed and reads as an empty transcript.
 ## Reading
 
 The last 256 KiB of the transcript file are read on the session's host (`tail -c`, over
-`ssh <host>` when it is another machine) each time the TUI polls, and shown whole: the
-transcript is not paged backwards. A file that is gone reads as empty.
+ssh under the name the TUI gives that host, when it is another machine) each time the TUI
+polls, and shown whole: the transcript is not paged backwards. A file that is gone reads as
+empty. A host that accepts no ssh from here is not read: the TUI says that it is not
+reachable from here.
 
 ### Codex rollout
 
