@@ -1,0 +1,143 @@
+# What the TUI speaks on each lane
+
+A lane is the way the TUI reaches the sessions of one harness. Claude Code sessions go over
+claude.ai (Remote Control) or their tmux pane; this document is about the two other lanes,
+Codex and agentknit. Each uses what its harness already offers: nothing here is a protocol of
+this project. The code is [`ccrtui/_lanes.py`](ccrtui/_lanes.py); when this document and the
+code disagree, the code is right and this document is wrong.
+
+| Lane | Sessions listed from | Transcript read from | Message sent with |
+|---|---|---|---|
+| Codex | the fleet census | the rollout file, `~/.codex/sessions/…/rollout-*.jsonl` | `codex queue --thread ID --message TEXT --resume` |
+| agentknit | the fleet census | the session journal, `~/.local/share/agent_probe/<model>/<sid>_journal.jsonl` | one `send` request on the session's control socket |
+
+## What a lane serves
+
+A lane session can be listed, read and sent to. Every other key of the TUI is for Claude
+sessions and is refused with a message: interrupt (`i`), rename (`e`), archive (`x`), start
+again (`s`), open on claude.ai (`o`), and the answers to permission prompts and questions
+(`y`, `n`). A lane session is never archived by the TUI and leaves the list when the census
+no longer lists it.
+
+## The census card
+
+Both lanes find their sessions in the agent cards of the fleet census
+(`~/bin/agents.py list --scope operator --json`, run at start and every 5 min). A lane never
+runs the census itself: one takes 15 to 45 s over ssh to every host, and the list is drawn
+on the UI thread, so a lane that ran its own would freeze the TUI on every poll. The lanes
+list from the cards of the census the TUI ran for its session → pane map, so they are not
+listed with `--send-via api`, which runs no census. The census lists a card only while a
+process runs the session, so every card of these two harnesses stands for a live session.
+
+### Codex
+
+| Field | Value | Used for |
+|---|---|---|
+| `supportedInterfaces[].url` | `codex-queue://<host>/<user>/<thread uuid>` | the session's id and host |
+| `x-fleet.read[]` | `{"means": "codex-rollout", "address": "<rollout path>", "host": "<host>"}` | the transcript |
+| `x-fleet.cwd`, `x-fleet.started_at` | | the row's summary and age |
+| `supportedInterfaces[].url` | `tmux://…?pane=…`, when the session has a pane | kept for the row; nothing is typed into it |
+
+A card with a `codex-queue` interface but no `codex-rollout` read entry is not listed: it
+could be neither read nor told from another session of the same thread.
+
+### agentknit
+
+| Field | Value | Used for |
+|---|---|---|
+| `supportedInterfaces[].url` | `agentknit-control://<host>/<user>//<socket path>` | the control socket's path on its host |
+| `x-fleet.session` | the session id | the row's id |
+| `x-fleet.read[]` | `{"means": "agentknit-journal", "address": "<journal path>", "host": "<host>"}` | the transcript |
+
+The socket's path starts with `/`, so the URL has two slashes after the user:
+`agentknit-control://ash/robert//home/robert/.local/share/agent_probe/m/sid_control.sock`.
+The path is read after percent-decoding. The session id is `x-fleet.session`; without it, the
+socket's file name without `_control.sock` is used.
+
+A card with no `agentknit-control` interface is not listed: a session started without
+`--control-socket` has none, so nothing could be sent to it. A session whose journal is not
+in the card is listed and reads as an empty transcript.
+
+## Reading
+
+The last 256 KiB of the transcript file are read on the session's host (`tail -c`, over
+`ssh <host>` when it is another machine) each time the TUI polls, and shown whole: the
+transcript is not paged backwards. A file that is gone reads as empty.
+
+### Codex rollout
+
+One JSON record per line. Shown:
+
+| Record | Shown as |
+|---|---|
+| `response_item` with `payload.type` `message`, role `user` | 📱 you: the `input_text` parts |
+| `response_item` with `payload.type` `message`, role `assistant` | Claude's text, as Markdown: the `output_text` parts |
+| `response_item` with `payload.type` `function_call` or `custom_tool_call` | 🔧 the tool's name and its arguments (one line) |
+| `response_item` with `payload.type` `function_call_output` or `custom_tool_call_output` | the result (3 lines) |
+| `event_msg` with `payload.type` `task_complete` | ── end of turn |
+
+Everything else is skipped: `session_meta`, `turn_context`, `reasoning` (its content is
+encrypted), and messages of the `developer` role.
+
+### agentknit journal
+
+One JSON record per line. Shown:
+
+| Record | Shown as |
+|---|---|
+| `turn_start` | 📱 you: its `task` |
+| `message` with `msg.role` `assistant` and a text | Claude's text, as Markdown |
+| `tool_start` | 🔧 the tool's name and the one argument that says what it does |
+| `tool_end` | the result (3 lines) |
+| `turn_end` | ── end of turn |
+
+The user `message` that follows a `turn_start` is not shown again: it repeats the task, with
+the harness's own lines added. A `message` that carries only `tool_calls` is not shown: the
+`tool_start` records that follow say the same.
+
+## Sending
+
+A message typed in the TUI goes to the session as it is, as if the operator had typed it.
+There is no sender header and no signature: the session cannot tell a message of the TUI
+from one typed in its own terminal.
+
+### Codex
+
+On the session's host:
+
+```
+<codex> queue --thread <thread uuid> --message <text> --resume
+```
+
+`<codex>` is the real Codex CLI, found as `wake.py` finds it: `$WAKE_CODEX` (a command
+line) when set, else `codex.js` of the npm package run with `node`, else `~/.local/bin/codex`,
+else the first `codex` on `PATH`. A wrapper around Codex is not used: it may add flags that
+`queue` does not take.
+
+`--resume` asks the local daemon to resume the thread. When that fails, `codex` warns and
+still exits 0: the message is queued, and runs when the thread is next resumed.
+
+### agentknit
+
+On the session's host, one request line on the control socket, one reply line back
+(agentknit's `control-protocol.md`, protocol version 1):
+
+```
+{"cmd": "send", "message": "<text>"}
+{"ok": true, "id": 7}
+```
+
+A reply with `"ok": false` is a failure, and its `error` is shown. `{"ok": true}` means
+queued: the message runs as the session's next turn, after the turn that runs if there is
+one. It cannot interrupt a turn.
+
+## Limits
+
+- `codex queue` reaches the threads of the account it runs as: a Codex session of another
+  account on a host cannot be sent to.
+- A turn that runs many tools can fill the 256 KiB read with tool calls and results alone.
+  The transcript then shows no text until the turn ends.
+- The model of a Codex or agentknit session is not shown: the census card does not carry it
+  as `x-fleet.model`.
+- A lane session shows ⚙️ running whatever it does: the TUI does not read whether it is busy.
+- A message that fails to send is given back to the message box, with the reason.

@@ -3,7 +3,9 @@
 Terminal UI over your Claude Code **Remote Control** sessions (the ones you see in
 the Claude app / claude.ai/code): list them, read their transcripts live, send
 messages, interrupt, rename, archive. Built on
-[`ccremote`](../claude-remote-control) (unofficial, reverse-engineered API).
+[`ccremote`](../claude-remote-control) (unofficial, reverse-engineered API). The Codex and
+agentknit sessions of the fleet are listed beside them, each reached over its own harness's
+channel (see [Other harnesses](#other-harnesses)).
 
 ```
 uv venv && uv pip install -e '.[dev]'     # pulls ../claude-remote-control editable
@@ -217,6 +219,27 @@ for on every census host and this one, in parallel (~30 s): the transcript
 `~/.claude*/projects/*/*.jsonl` holding `"bridgeSessionId":"cse_…"` gives the config dir,
 the local id (its file name) and the cwd (its first one). No match on any host: the TUI says so.
 
+## Other harnesses
+
+The live Codex and agentknit sessions of the fleet are listed first, before the Remote Control
+ones. The line above the transcript names their harness and directory (`codex · /home/m/watch`).
+They come from the fleet census, like the session → pane map above, so they are not listed
+with `--send-via api`. Each is reached over what its harness itself offers; what is read and
+sent on each lane is in [PROTOCOL.md](PROTOCOL.md).
+
+- Codex: the transcript is the session's rollout file; a message is queued with
+  `codex queue --thread <id> --message <text> --resume` on the session's host, as the account
+  that runs it (so only for your own sessions).
+- agentknit: the transcript is the session's journal; a message is one `send` request on the
+  session's control socket, which a session has only when it was started with
+  `--control-socket`. A session without one is not listed.
+
+On these sessions the transcript is the last 256 KiB of the file, shown whole, and only
+`m` (type a message) and `Enter` (send) act. The other keys are refused with a message:
+interrupt, rename, archive, start again, open on claude.ai, and the answers to permission
+prompts and questions. A message that cannot be sent is given back to the message box, with
+the reason. A session leaves the list when the census no longer lists it.
+
 ## Development
 
 ```
@@ -231,4 +254,5 @@ ruff check . && mypy ccrtui
 `ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
 `ccrtui/_quota.py` reads and renders the accounts' quotas (formats copied from genmonkit);
 `ccrtui/_restart.py` finds where an archived session ran and starts it there;
+`ccrtui/_lanes.py` lists, reads and sends to Codex and agentknit sessions over their own channels;
 `ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.
