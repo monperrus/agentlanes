@@ -149,6 +149,16 @@ def start_script(cse: str, origin: Origin, title: str, name: str) -> str:
             f'exit {WRONG_ACCOUNT}; fi; {tmux}')
 
 
+def why(err: Exception) -> str:
+    """What went wrong, for a person: a failed command's stderr, never the command itself
+    (str(err) quotes all of it, the script sent to the host included)."""
+    if isinstance(err, subprocess.CalledProcessError):
+        return (err.stderr or "").strip() or f"exit {err.returncode}"
+    if isinstance(err, subprocess.TimeoutExpired):
+        return f"timed out after {err.timeout:g} s"
+    return str(err) or type(err).__name__
+
+
 def _run(argv: list[str]) -> str:
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                           check=True, timeout=120).stdout
