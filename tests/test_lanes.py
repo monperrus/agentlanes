@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shlex
 import subprocess
 from collections.abc import Callable
@@ -113,6 +114,28 @@ def test_codex_entries_reads_a_rollout() -> None:
     ]
 
 
+def test_codex_entries_shows_what_was_typed_not_what_the_harness_said() -> None:
+    """Codex writes its instructions into the rollout as messages of the `user` role, marked by
+    `content_item_kinds` (`agents_md.instructions`, `environments.environment_context`); what
+    the operator typed is `user.text`. An older rollout carries no kinds: its user messages
+    are shown. Shown as typed, the instructions read as something you said (seen live,
+    2026-12-28)."""
+    def user(text: str, kinds: list[str] | None) -> Json:
+        p: Json = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+        if kinds is not None:
+            p["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": kinds}
+        return item(p)
+    lines = [json.dumps(r) for r in (
+        user("# AGENTS.md instructions\n<INSTRUCTIONS>", ["agents_md.instructions",
+                                                           "environments.environment_context"]),
+        user("<environment_context>", ["environments.environment_context"]),
+        user("first kernel patch merged", ["user.text"]),
+        user("no kinds here: an older rollout", None),
+    )]
+    assert [(e.kind, e.text) for e in codex_entries(lines)] == [
+        ("you", "first kernel patch merged"), ("you", "no kinds here: an older rollout")]
+
+
 def test_codex_entries_skips_what_it_cannot_read() -> None:
     lines = ["not json", json.dumps({"type": "turn_context"}), json.dumps({"type": "response_item"}),
              json.dumps(item({"type": "message", "role": "user", "content": "a string"}))]
@@ -210,7 +233,8 @@ def test_a_card_without_its_rollout_is_no_codex_target() -> None:
     assert codex_targets([bare]) == {}
 
 
-def test_codex_lane_reads_the_rollout_and_queues_a_message() -> None:
+def test_codex_lane_reads_the_rollout_and_queues_a_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/home/m")
     host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
                                         "content": [{"type": "input_text", "text": "hi"}]}))})
     lane = CodexLane(host, "cedar")
@@ -222,20 +246,76 @@ def test_codex_lane_reads_the_rollout_and_queues_a_message() -> None:
     assert host.ran[-1][:3] == ["ssh", "-o", "BatchMode=yes"]  # cedar → ash
     assert shlex.split(host.ran[-1][-1])[:3] == ["tail", "-c", str(_lanes.TAIL)]
     assert lane.send(f"codex-{THREAD}", "go on") == "queued"
-    assert shlex.split(host.ran[-1][-1])[-6:] == ["queue", "--thread", THREAD, "--message", "go on", "--resume"]
+    assert shlex.split(host.ran[-1][-1])[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]
 
 
 def test_codex_send_uses_the_real_cli_not_a_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
     host = Host({})
+    monkeypatch.setenv("HOME", "/home/m")
     monkeypatch.setenv("WAKE_CODEX", "/opt/codex --profile x")
     lane = CodexLane(host, "ash")
     lane.feed([CODEX_CARD])
     lane.send(f"codex-{THREAD}", "go on")
-    assert shlex.split(host.ran[-1][-1]) == ["/opt/codex", "--profile", "x", "queue", "--thread", THREAD,
-                                             "--message", "go on", "--resume"]
+    script = shlex.split(host.ran[-1][-1])
+    assert script[:3] == ["python3", "-c", _lanes.CODEX_QUEUE_SCRIPT]
+    assert script[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]
+    assert "os.environ['WAKE_CODEX']" in script[2]  # the override is read on the host
     assert lane.read("codex-none") == []
     with pytest.raises(LookupError):
         lane.send("codex-none", "x")
+
+
+def test_codex_send_finds_the_cli_on_the_sessions_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Codex CLI is looked for on the host of the session, not on the machine the TUI runs
+    on: the paths found here (`~/.local/bin/node`, a codex.js under ~/no-backup) exist
+    on no other host, and a send to hazelbranch failed on exactly that (2026-12-28). The
+    command the host runs asks `wake.codex_exe` there, beside `agents.py` on every host."""
+    monkeypatch.delenv("WAKE_CODEX", raising=False)
+    seen: list[list[str]] = []
+    monkeypatch.setenv("HOME", "/home/m")  # the path given to the host is this user's ~/bin
+
+    def host(argv: list[str]) -> str:
+        seen.append(argv)
+        return ""  # codex queue says nothing on success
+    lane = CodexLane(host, "ash")
+    lane.feed([{**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "host": "hazelbranch"}}])
+    assert lane.send(f"codex-{THREAD}", "go on") == "queued"
+    assert seen[-1][0] == "ssh" and seen[-1][7] == "hazelbranch"  # to the session's host
+    script = seen[-1][-1]
+    assert "import wake" in script and "codex_exe()" in script  # resolved there
+    words = shlex.split(script)
+    assert words[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]  # the thread and the text travel
+    assert "'--resume'" in words[2]  # and the queue command is built there
+    assert "/home/robert/.local/bin/node" not in script  # nothing found here is sent there
+    # the same host: no ssh
+    lane = CodexLane(host, "ash")
+    lane.feed([{**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "host": "ash"}}])
+    lane.send(f"codex-{THREAD}", "go on")
+    assert seen[-1][0] == "sh"
+
+
+def test_the_queue_script_runs_as_the_host_would_run_it(tmp_path: Path) -> None:
+    """The script itself, run for real: a fake `wake.py` beside a fake `agents.py` names a fake
+    Codex, and the script runs `queue` with the thread and the text it was given. The fake host
+    of the other tests answers any command: it could not see a wrong `sys.argv` index."""
+    (tmp_path / "wake.py").write_text(f"def codex_exe():\n    return [{str(tmp_path / 'codex')!r}]\n")
+    (tmp_path / "agents.py").write_text("")
+    (tmp_path / "codex").write_text('#!/bin/sh\necho "ran: $*"\n')
+    (tmp_path / "codex").chmod(0o755)
+
+    def run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["python3", "-c", _lanes.CODEX_QUEUE_SCRIPT,
+                               str(tmp_path / "agents.py"), *args],
+                              capture_output=True, text=True, check=False,
+                              env={**os.environ, **env})
+
+    r = run("thread-1", "two words")
+    assert (r.returncode, r.stdout) == (0, "ran: queue --thread thread-1 --message two words --resume\n")
+    r = run("t", "x", WAKE_CODEX="/bin/echo --override")
+    assert r.stdout == "--override queue --thread t --message x --resume\n"
+    (tmp_path / "wake.py").write_text("def codex_exe():\n    return None\n")
+    r = run("t", "x")
+    assert (r.returncode, r.stderr.strip()) == (1, "codex not installed")
 
 
 def test_a_missing_transcript_reads_as_empty() -> None:
@@ -325,7 +405,7 @@ async def test_a_codex_session_is_listed_read_and_sent_over_its_lane() -> None:
         app._open(sid)
         await until(pilot, lambda: "earlier" in log_text(app))
         await pilot.press("m", *"go on", "enter")
-        await until(pilot, lambda: any("queue --thread" in a[-1] for a in host.ran))
+        await until(pilot, lambda: any("codex_exe()" in a[-1] for a in host.ran))
         assert app.outbox == {sid: ["go on"]}  # until its transcript shows it
         assert not [e for e in server.sessions[claude].inbound if e["event_type"] == "user"]
 

@@ -9,13 +9,11 @@ socket. `PROTOCOL.md` is the reference of what is spoken on each.
 
 from __future__ import annotations
 
-import glob
 import json
-import os
 import shlex
-import shutil
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -81,6 +79,16 @@ def _texts(content: Any, kinds: tuple[str, ...]) -> str:
                      if isinstance(b, dict) and b.get("type") in kinds)
 
 
+def _typed(p: Json) -> bool:
+    """Whether a `user` message of a rollout is what the operator typed. Codex also writes its
+    own instructions as messages of that role, marked in `content_item_kinds`
+    (`agents_md.instructions`, `environments.environment_context`); what was typed is
+    `user.text`. A rollout older than the mark has no kinds: its user messages are shown."""
+    meta = p.get("internal_chat_message_metadata_passthrough")
+    kinds = meta.get("content_item_kinds") if isinstance(meta, dict) else None
+    return not kinds or "user.text" in kinds
+
+
 # --- Codex ----------------------------------------------------------------------
 
 def codex_entries(lines: list[str]) -> list[Entry]:
@@ -97,7 +105,7 @@ def codex_entries(lines: list[str]) -> list[Entry]:
         if r.get("type") == "response_item" and t == "message":
             role = p.get("role")
             text = _texts(p.get("content"), ("input_text", "output_text"))
-            if role == "user" and text.strip():
+            if role == "user" and text.strip() and _typed(p):
                 out.append(Entry("you", text))
             elif role == "assistant" and text.strip():
                 out.append(Entry("assistant", text))
@@ -115,23 +123,22 @@ def codex_entries(lines: list[str]) -> list[Entry]:
     return out
 
 
-def _codex_exe() -> list[str]:
-    """The real Codex CLI, not a wrapper around it: a wrapper (agent-workflow's ~/bin/codex) adds
-    flags a queue command does not need. WAKE_CODEX (a command line) overrides."""
-    if override := os.environ.get("WAKE_CODEX"):
-        return shlex.split(override)
-    node = shutil.which("node")
-    for pattern in ("~/no-backup/npm/lib/node_modules/@openai/codex/bin/codex.js",
-                    "~/.npm-global/lib/node_modules/@openai/codex/bin/codex.js",
-                    "/usr/lib/node_modules/@openai/codex/bin/codex.js",
-                    "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"):
-        for js in glob.glob(os.path.expanduser(pattern)):
-            if node:
-                return [node, js]
-    for exe in (os.path.expanduser("~/.local/bin/codex"), shutil.which("codex")):
-        if exe and os.access(exe, os.X_OK):
-            return [exe]
-    return ["codex"]
+# Runs on the session's host: the real Codex CLI as `wake.codex_exe` finds it there (beside
+# `agents.py` on every fleet host), then `codex queue`. Looked for on the host, never here: the
+# paths found on the machine the TUI runs on exist on no other one. WAKE_CODEX (a command line)
+# overrides, as it does for `wake`.
+CODEX_QUEUE_SCRIPT = (
+    "import os,shlex,subprocess,sys\n"
+    "exe=shlex.split(os.environ['WAKE_CODEX']) if os.environ.get('WAKE_CODEX') else None\n"
+    "if exe is None:\n"
+    "    sys.path.insert(0,os.path.dirname(os.path.realpath(sys.argv[1])))\n"
+    "    import wake\n"
+    "    exe=wake.codex_exe()\n"
+    "    if exe is None:\n"
+    "        sys.exit('codex not installed')\n"
+    "sys.exit(subprocess.run([*exe,'queue','--thread',sys.argv[2],'--message',sys.argv[3],'--resume'],"
+    "stdin=subprocess.DEVNULL).returncode)\n"
+)
 
 
 def codex_targets(cards: list[Json]) -> dict[str, Target]:
@@ -210,7 +217,8 @@ class CodexLane(Lane):
         if t is None:
             raise LookupError(f"{sid} is not a Codex session of the last census")
         self.run(on_host(t.host, shlex.join(
-            [*_codex_exe(), "queue", "--thread", t.thread, "--message", text, "--resume"]), self.here))
+            ["python3", "-c", CODEX_QUEUE_SCRIPT, str(Path.home() / "bin" / "agents.py"),
+             t.thread, text]), self.here))
         return "queued"
 
 
