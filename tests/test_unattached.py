@@ -93,6 +93,17 @@ def test_look_presses_nothing_when_the_dialog_is_another(pane: tuple[Unattached,
     assert not after.pressed and "got" not in after.screen and after.dialog
 
 
+def test_a_session_is_found_by_the_pid_of_its_launcher(pane: tuple[Unattached, Fleet]) -> None:
+    """The census gives the outermost process, Claude Code's record is under its own pid."""
+    u, fleet = pane
+    assert look(fleet, Unattached(**{**u.__dict__, "pid": os.getppid()})).alive
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        assert look(fleet, Unattached(**{**u.__dict__, "pid": child.pid})).gone, "not above it"
+    finally:
+        child.kill()
+
+
 def test_look_at_another_session_says_it_is_gone(pane: tuple[Unattached, Fleet]) -> None:
     u, fleet = pane
     assert look(fleet, Unattached(**{**u.__dict__, "session": "other"})).gone

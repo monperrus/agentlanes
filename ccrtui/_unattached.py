@@ -33,14 +33,23 @@ def tmux(*args):
     return subprocess.run(base + list(args), capture_output=True, text=True, timeout=10,
                           check=True).stdout
 
+def stat(p):
+    return open("/proc/" + p + "/stat").read().rsplit(")", 1)[1].split()
+
 def record():
-    for f in glob.glob(os.path.expanduser("~") + "/.claude*/sessions/" + pid + ".json"):
+    # pid is Claude Code's own process, or the launcher that started it: the census gives the
+    # outermost one, while the record is under Claude Code's
+    for f in glob.glob(os.path.expanduser("~") + "/.claude*/sessions/[0-9]*.json"):
         try:
             d = json.load(open(f))
-            start = open("/proc/" + pid + "/stat").read().rsplit(")", 1)[1].split()[19]
+            p = os.path.basename(f)[:-5]
+            if d.get("sessionId") != session or str(d.get("procStart")) != stat(p)[19]:
+                continue
+            while p != pid and int(p) > 1:
+                p = stat(p)[1]
         except (OSError, ValueError):
             continue
-        if d.get("sessionId") == session and str(d.get("procStart")) == start:
+        if p == pid:
             return d
 
 def look():
