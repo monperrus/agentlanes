@@ -40,7 +40,8 @@ only that file's account.
   The first column is one icon. A session connected to claude.ai (a Claude Code process
   runs it) shows its state: ❓ needs your attention (an open permission
   prompt or question, or a turn that ended asking you something), ❌ failed, ⏳ waiting on
-  something it started (CI, a wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know. The state comes from Claude
+  something it started (CI, a wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know, 💤 a
+  Codex or agentknit session remembered from the last start (see Other harnesses). The state comes from Claude
   Code's end-of-turn classifier, which files some turns that ask you something as waiting
   or done: a ⏳ or ✅ session whose last message asks a question with an id (`Q4.1`) shows
   as ❓, as does a ⏳ one whose summary has an id. A question is an id after "Need from
@@ -239,6 +240,10 @@ On these sessions the transcript is the last 256 KiB of the file, shown whole, a
 interrupt, rename, archive, start again, open on claude.ai, and the answers to permission
 prompts and questions. A message that cannot be sent is given back to the message box, with
 the reason. A session leaves the list when the census no longer lists it.
+
+A census takes about 30 s. Until the first one is done, the list shows the Codex and agentknit
+sessions of the last census of an earlier start (`~/.local/state/ccremote-tui/census.json`),
+marked 💤: one of them may have ended since, so nothing can be sent to them yet.
 
 ## Development
 

@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -478,7 +479,7 @@ async def test_a_failed_send_on_a_lane_gives_the_text_back() -> None:
         await until(pilot, lambda: app.query_one("#msg", MessageBox).text == "go on")
 
 
-async def test_a_lane_lists_from_the_census_the_app_ran_not_its_own() -> None:
+async def test_a_lane_lists_from_the_census_the_app_ran_not_its_own(tmp_path: Path) -> None:
     """A lane never runs the census: one takes 15 to 45 s over ssh to every host, and
     `_show_rows` draws on the UI thread, so a lane that ran its own would freeze the TUI
     for that long on every poll. The lanes list from the cards of the census the app
@@ -488,7 +489,7 @@ async def test_a_lane_lists_from_the_census_the_app_ran_not_its_own() -> None:
     host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
                                         "content": [{"type": "input_text", "text": "earlier"}]}))})
     censuses: list[list[Json]] = [[CODEX_CARD, AK_CARD]]
-    fleet = Fleet(cards=lambda: censuses[-1], state=Path("unused-origins.json"), run=host,
+    fleet = Fleet(cards=lambda: censuses[-1], state=tmp_path / "origins.json", run=host,
                   here="ash")
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
                          panes=fleet.census, restarter=fleet,
@@ -526,13 +527,13 @@ async def test_y_and_n_are_refused_on_a_lane_session() -> None:
         assert host.ran == []
 
 
-async def test_start_is_refused_on_a_lane_session() -> None:
+async def test_start_is_refused_on_a_lane_session(tmp_path: Path) -> None:
     server = FakeServer()
     server.add_session("alpha")
     host = Host({})
     sid = f"codex-{THREAD}"
     app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
-    app.restarter = Fleet(cards=list, state=Path("unused-origins.json"), run=host, here="ash")
+    app.restarter = Fleet(cards=list, state=tmp_path / "origins.json", run=host, here="ash")
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: sid in [r.id for r in app.rows])
         app._switch(sid)
@@ -560,3 +561,40 @@ def test_a_codex_row_does_not_take_its_backend_for_a_model() -> None:
     card_ = {**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "backend": "codex"}}
     target, = codex_targets([card_]).values()
     assert target.model == ""
+
+
+async def test_the_last_census_is_listed_until_this_one_is_done(tmp_path: Path) -> None:
+    """2026-12-28: for the 30 s of the first census, no agentknit session was in the list."""
+    state, host = tmp_path / "origins.json", Host({})
+    earlier = Fleet(cards=lambda: [CODEX_CARD, AK_CARD], state=state, run=host, here="ash")
+    earlier.census()
+    done = threading.Event()
+
+    def slow() -> list[Json]:
+        assert done.wait(20)
+        return [AK_CARD]  # the Codex session has ended since
+    fleet = Fleet(cards=slow, state=state, run=host, here="ash")
+    server = FakeServer()
+    server.add_session("alpha")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         panes=fleet.census, restarter=fleet,
+                         lanes=_lanes.lanes(fleet.run, fleet.here))
+    codex, ak = f"codex-{THREAD}", f"agentknit-{SID}"
+    async with app.run_test(size=(120, 40)) as pilot:
+        try:
+            assert {r.id: r.state for r in app.rows} == {codex: "💤", ak: "💤"}
+            for lane, sid in zip(app.lanes, (codex, ak), strict=True):
+                with pytest.raises(LookupError, match="last start's census"):
+                    lane.send(sid, "hi")  # `codex queue --resume` would start an ended session
+        finally:
+            done.set()
+        await until(pilot, lambda: {r.id: r.state for r in app.rows}.get(ak) == "⚙️")
+        assert codex not in {r.id for r in app.rows}
+    assert Fleet(cards=list, state=state, run=host).remembered_cards() == [AK_CARD]
+
+
+@pytest.mark.parametrize("text", [None, "", "{", '{"a": 1}', "[1]"])
+def test_no_usable_remembered_census_is_an_empty_one(tmp_path: Path, text: str | None) -> None:
+    if text is not None:
+        (tmp_path / "census.json").write_text(text)
+    assert Fleet(cards=list, state=tmp_path / "origins.json").remembered_cards() == []

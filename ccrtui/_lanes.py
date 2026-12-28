@@ -46,12 +46,12 @@ class Target:
     model: str = ""
 
 
-def _row(t: Target, kind: str) -> SessionRow:
+def _row(t: Target, kind: str, confirmed: bool = True) -> SessionRow:
     """A lane session as a row: live, never archived, its harness in the summary."""
     return SessionRow(
         id=t.id, title=t.title, connected=True, archived=False, worker_status="running",
         bucket="completed", summary=f"{kind} · {t.cwd}", last_event_at="", context_pct=None,
-        created_at=t.started_at, host=t.host, model=t.model, harness=kind)
+        created_at=t.started_at, host=t.host, model=t.model, harness=kind, confirmed=confirmed)
 
 
 def _tail(run: Run, host: str, here: str, path: str) -> str:
@@ -177,16 +177,23 @@ class Lane:
     def __init__(self, run: Run, here: str) -> None:
         self.run, self.here = run, here
         self.targets: dict[str, Target] = {}
+        self.confirmed = True
 
-    def feed(self, cards: list[Json]) -> None:
-        """The cards of a census: the sessions to list from now on."""
-        self.targets = self._targets(cards)
+    def feed(self, cards: list[Json], confirmed: bool = True) -> None:
+        """The cards of a census: the sessions to list from now on. Not *confirmed*: a census
+        of an earlier start, whose sessions may have ended since."""
+        self.targets, self.confirmed = self._targets(cards), confirmed
+
+    def _check_confirmed(self, sid: str) -> None:
+        """Before a send: `codex queue --resume` would start a session that has ended."""
+        if not self.confirmed:
+            raise LookupError(f"{sid} is from the last start's census: send once this one is done")
 
     def _targets(self, cards: list[Json]) -> dict[str, Target]:
         raise NotImplementedError
 
     def rows(self) -> list[SessionRow]:
-        return [_row(t, self.kind) for t in self.targets.values()]
+        return [_row(t, self.kind, self.confirmed) for t in self.targets.values()]
 
     def read(self, sid: str) -> list[Entry]:
         t = self.targets.get(sid)
@@ -213,6 +220,7 @@ class CodexLane(Lane):
         return codex_entries(lines)
 
     def send(self, sid: str, text: str) -> str:
+        self._check_confirmed(sid)
         t = self.targets.get(sid)
         if t is None:
             raise LookupError(f"{sid} is not a Codex session of the last census")
@@ -321,6 +329,7 @@ class AgentknitLane(Lane):
         return agentknit_entries(lines)
 
     def send(self, sid: str, text: str) -> str:
+        self._check_confirmed(sid)
         t = self.targets.get(sid)
         if t is None:
             raise LookupError(f"{sid} is not an agentknit session of the last census")

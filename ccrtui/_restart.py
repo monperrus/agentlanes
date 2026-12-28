@@ -201,10 +201,33 @@ class Fleet:
         except OSError:
             pass  # only a cache: the next start searches the hosts
 
+    @property
+    def _cards_file(self) -> Path:
+        return self.state.with_name("census.json")
+
+    def remembered_cards(self) -> list[dict[str, Any]]:
+        """The cards of the last census of an earlier start: a census takes about 30 s, and the
+        list shows them until it is done. [] without one."""
+        try:
+            cards = json.loads(self._cards_file.read_text())
+        except (OSError, ValueError):
+            return []
+        return [c for c in cards if isinstance(c, dict)] if isinstance(cards, list) else []
+
+    def _remember_cards(self) -> None:
+        try:
+            self._cards_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._cards_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.last_cards))
+            tmp.replace(self._cards_file)
+        except OSError:
+            pass  # only a cache: the next start waits for its census
+
     def census(self) -> dict[str, _tmux.Pane]:
         """Run the census: remember hosts and origins, return the panes (`_tmux.census`)."""
         cards = self.cards()
         self.last_cards = cards
+        self._remember_cards()
         self.hosts = {h for c in cards if (h := (c.get("x-fleet") or {}).get("host"))}
         self.unattached = _unattached.from_cards(cards)
         found = origins_from_cards(cards)

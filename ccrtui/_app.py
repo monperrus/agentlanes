@@ -387,6 +387,10 @@ class RemoteSessions(App[None]):
     def on_mount(self) -> None:
         t = self.query_one("#sessions", DataTable)
         t.add_columns("", "type", "", "title", "age", "idle")
+        if self.restarter is not None and (cards := self.restarter.remembered_cards()):
+            for lane in self.lanes:  # until the census is done
+                lane.feed(cards, confirmed=False)
+            self._show_rows([])
         self.action_refresh()
         self.refresh_quotas()
         self.set_interval(QUOTA_EVERY, self.refresh_quotas)

@@ -16,6 +16,7 @@ from ._ending import QUESTION_ID, asks
 
 Json = dict[str, Any]
 
+UNCONFIRMED = "💤"  # a remembered session the running census has not found yet
 NEEDS_YOU = "❓"  # it needs your attention: an open prompt, or a turn that ended asking you
 
 # status_bucket → emoji. review_ready is a turn Claude Code's classifier calls "working":
@@ -73,6 +74,7 @@ class SessionRow:
     turn_ended_at: str = ""  # ISO time its last turn ended; last_event_at when unknown
     model: str = ""  # `claude-opus-5-6`; "" when unknown
     harness: str = "claude"  # what runs the session: claude, codex, agentknit
+    confirmed: bool = True  # False: listed by the last start's census, not yet by this one's
     context_used: int = 0  # tokens
     context_max: int = 0  # tokens; 0 when unknown
 
@@ -83,6 +85,8 @@ class SessionRow:
 
     @property
     def state(self) -> str:
+        if not self.confirmed:
+            return UNCONFIRMED
         if self.worker_status == "requires_action":
             return NEEDS_YOU
         if self.worker_status == "running":
