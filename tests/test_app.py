@@ -1167,7 +1167,9 @@ async def test_text_from_outside_is_shown_as_is_never_as_markup() -> None:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: app.current == s and table.row_count == 1)
         app.notify(title)
-        await pilot.pause(0.2)
-        shown = "\n".join("".join(seg.text for seg in strip) for strip in
-                          app.screen._compositor.render_strips())
-        assert shown.count(title) == 3, "in the list, the info line and the popup"
+
+        def shown() -> str:
+            return "\n".join("".join(seg.text for seg in strip) for strip in
+                             app.screen._compositor.render_strips())
+        # in the list, the info line and the popup
+        await until(pilot, lambda: shown().count(title) == 3)
