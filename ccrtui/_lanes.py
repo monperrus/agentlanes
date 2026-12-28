@@ -15,7 +15,6 @@ import os
 import shlex
 import shutil
 import subprocess
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -159,24 +158,52 @@ def codex_targets(cards: list[Json]) -> dict[str, Target]:
     return out
 
 
-class CodexLane:
-    """Codex sessions: the rollout file to read, `codex queue` to send."""
+class Lane:
+    """What the TUI asks of one harness's sessions. A lane never runs the census itself:
+    one takes 15 to 45 s over ssh to every host, and the list is drawn on the UI thread,
+    so a lane that ran its own would freeze the TUI on every poll. The app gives the
+    lanes the cards of each census it runs (`feed`); until then, and after a failed
+    census, a lane lists nothing."""
 
-    kind = "codex"
+    kind = ""
 
-    def __init__(self, cards: Callable[[], list[Json]], run: Run, here: str) -> None:
-        self.cards, self.run, self.here = cards, run, here
+    def __init__(self, run: Run, here: str) -> None:
+        self.run, self.here = run, here
         self.targets: dict[str, Target] = {}
 
+    def feed(self, cards: list[Json]) -> None:
+        """The cards of a census: the sessions to list from now on."""
+        self.targets = self._targets(cards)
+
+    def _targets(self, cards: list[Json]) -> dict[str, Target]:
+        raise NotImplementedError
+
     def rows(self) -> list[SessionRow]:
-        self.targets = codex_targets(self.cards())
         return [_row(t, self.kind) for t in self.targets.values()]
 
     def read(self, sid: str) -> list[Entry]:
         t = self.targets.get(sid)
         if t is None or not t.journal:
             return []
-        return codex_entries(_lines(_tail(self.run, t.host, self.here, t.journal)))
+        return self._entries(_lines(_tail(self.run, t.host, self.here, t.journal)))
+
+    def _entries(self, lines: list[str]) -> list[Entry]:
+        raise NotImplementedError
+
+    def send(self, sid: str, text: str) -> str:
+        raise NotImplementedError
+
+
+class CodexLane(Lane):
+    """Codex sessions: the rollout file to read, `codex queue` to send."""
+
+    kind = "codex"
+
+    def _targets(self, cards: list[Json]) -> dict[str, Target]:
+        return codex_targets(cards)
+
+    def _entries(self, lines: list[str]) -> list[Entry]:
+        return codex_entries(lines)
 
     def send(self, sid: str, text: str) -> str:
         t = self.targets.get(sid)
@@ -265,24 +292,16 @@ def control_request(run: Run, host: str, here: str, path: str, request: Json) ->
     return reply
 
 
-class AgentknitLane:
+class AgentknitLane(Lane):
     """agentknit sessions: the journal to read, the control socket to send."""
 
     kind = "agentknit"
 
-    def __init__(self, cards: Callable[[], list[Json]], run: Run, here: str) -> None:
-        self.cards, self.run, self.here = cards, run, here
-        self.targets: dict[str, Target] = {}
+    def _targets(self, cards: list[Json]) -> dict[str, Target]:
+        return agentknit_targets(cards)
 
-    def rows(self) -> list[SessionRow]:
-        self.targets = agentknit_targets(self.cards())
-        return [_row(t, self.kind) for t in self.targets.values()]
-
-    def read(self, sid: str) -> list[Entry]:
-        t = self.targets.get(sid)
-        if t is None or not t.journal:
-            return []
-        return agentknit_entries(_lines(_tail(self.run, t.host, self.here, t.journal)))
+    def _entries(self, lines: list[str]) -> list[Entry]:
+        return agentknit_entries(lines)
 
     def send(self, sid: str, text: str) -> str:
         t = self.targets.get(sid)
@@ -297,6 +316,6 @@ class AgentknitLane:
         return "queued"
 
 
-def lanes(cards: Callable[[], list[Json]], run: Run, here: str) -> list[CodexLane | AgentknitLane]:
-    """Both lanes over one census."""
-    return [CodexLane(cards, run, here), AgentknitLane(cards, run, here)]
+def lanes(run: Run, here: str) -> list[Lane]:
+    """Both lanes, each fed with the cards of each census the app runs."""
+    return [CodexLane(run, here), AgentknitLane(run, here)]

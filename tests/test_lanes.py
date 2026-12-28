@@ -7,6 +7,7 @@ import json
 import shlex
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,7 +15,7 @@ from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import RichLog
 
-from ccrtui import RemoteSessions, _lanes
+from ccrtui import RemoteSessions, _lanes, _tmux
 from ccrtui._app import MessageBox
 from ccrtui._lanes import (
     AgentknitLane,
@@ -25,6 +26,7 @@ from ccrtui._lanes import (
     codex_targets,
     control_request,
 )
+from ccrtui._restart import Fleet
 from ccrtui._tmux import pane_of
 
 Json = dict[str, Any]
@@ -184,7 +186,8 @@ def test_a_card_without_its_rollout_is_no_codex_target() -> None:
 def test_codex_lane_reads_the_rollout_and_queues_a_message() -> None:
     host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
                                         "content": [{"type": "input_text", "text": "hi"}]}))})
-    lane = CodexLane(lambda: [CODEX_CARD], host, "cedar")
+    lane = CodexLane(host, "cedar")
+    lane.feed([CODEX_CARD])
     rows = lane.rows()
     assert [(r.id, r.title, r.host, r.summary) for r in rows] == [
         (f"codex-{THREAD}", "watch", "ash", "codex · /home/m/watch")]
@@ -198,8 +201,8 @@ def test_codex_lane_reads_the_rollout_and_queues_a_message() -> None:
 def test_codex_send_uses_the_real_cli_not_a_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
     host = Host({})
     monkeypatch.setenv("WAKE_CODEX", "/opt/codex --profile x")
-    lane = CodexLane(lambda: [CODEX_CARD], host, "ash")
-    lane.rows()
+    lane = CodexLane(host, "ash")
+    lane.feed([CODEX_CARD])
     lane.send(f"codex-{THREAD}", "go on")
     assert shlex.split(host.ran[-1][-1]) == ["/opt/codex", "--profile", "x", "queue", "--thread", THREAD,
                                              "--message", "go on", "--resume"]
@@ -209,14 +212,15 @@ def test_codex_send_uses_the_real_cli_not_a_wrapper(monkeypatch: pytest.MonkeyPa
 
 
 def test_a_missing_transcript_reads_as_empty() -> None:
-    lane = CodexLane(lambda: [CODEX_CARD], Host({}), "ash")
-    lane.rows()
+    lane = CodexLane(Host({}), "ash")
+    lane.feed([CODEX_CARD])
     assert lane.read(f"codex-{THREAD}") == []
 
 
 def test_agentknit_lane_reads_the_journal_and_sends_over_the_control_socket() -> None:
     host = Host({JOURNAL: json.dumps({"type": "turn_start", "task": "hi"}) + "\n"})
-    lane = AgentknitLane(lambda: [AK_CARD], host, "cedar")
+    lane = AgentknitLane(host, "cedar")
+    lane.feed([AK_CARD])
     assert [r.id for r in lane.rows()] == [f"agentknit-{SID}"]
     assert [e.text for e in lane.read(f"agentknit-{SID}")] == ["hi"]
     assert lane.send(f"agentknit-{SID}", "go on") == "queued"
@@ -229,8 +233,8 @@ def test_agentknit_lane_reads_the_journal_and_sends_over_the_control_socket() ->
 
 def test_a_refused_control_request_is_an_error() -> None:
     host = Host({}, reply='{"ok": false, "error": "unknown cmd"}\n')
-    lane = AgentknitLane(lambda: [AK_CARD], host, "ash")
-    lane.rows()
+    lane = AgentknitLane(host, "ash")
+    lane.feed([AK_CARD])
     with pytest.raises(OSError, match="unknown cmd"):
         lane.send(f"agentknit-{SID}", "go on")
 
@@ -243,13 +247,16 @@ def test_control_request_parses_the_reply() -> None:
                                                  json.dumps({"cmd": "status"})])]]
 
 
-def test_lanes_share_one_census() -> None:
-    seen: list[int] = []
-    cards: Callable[[], list[Json]] = lambda: seen.append(1) or [CODEX_CARD, AK_CARD]  # type: ignore[func-returns-value]
-    cx, ak = _lanes.lanes(cards, Host({}), "ash")
+def test_both_lanes_list_from_the_cards_they_are_given() -> None:
+    cx, ak = _lanes.lanes(Host({}), "ash")
+    assert cx.rows() == ak.rows() == []  # no census yet: nothing is listed
+    for lane in (cx, ak):
+        lane.feed([CODEX_CARD, AK_CARD])
     assert [r.id for r in cx.rows()] == [f"codex-{THREAD}"]
     assert [r.id for r in ak.rows()] == [f"agentknit-{SID}"]
-    assert seen == [1, 1]  # one census per lane, each on its own call
+    for lane in (cx, ak):
+        lane.feed([])  # a census that lists neither: both leave the list
+    assert cx.rows() == ak.rows() == []
 
 
 # --- the app on a lane -----------------------------------------------------------
@@ -270,7 +277,10 @@ def said(app: RemoteSessions, text: str) -> bool:
     return any(text in str(n.message) for n in app._notifications)
 
 
-def app_on(server: FakeServer, lane: CodexLane | AgentknitLane) -> RemoteSessions:
+def app_on(server: FakeServer, lane: CodexLane | AgentknitLane,
+           cards: list[Json]) -> RemoteSessions:
+    """An app over *lane*, listed from *cards* as a census would give them."""
+    lane.feed(cards)
     return RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
                           lanes=[lane])
 
@@ -281,7 +291,7 @@ async def test_a_codex_session_is_listed_read_and_sent_over_its_lane() -> None:
     host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
                                         "content": [{"type": "input_text", "text": "earlier"}]}))})
     sid = f"codex-{THREAD}"
-    app = app_on(server, CodexLane(lambda: [CODEX_CARD], host, "ash"))
+    app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == sid and sid in [r.id for r in app.rows])
         app._switch(sid)
@@ -298,7 +308,7 @@ async def test_an_agentknit_session_is_listed_read_and_sent_over_its_lane() -> N
     server.add_session("alpha")
     host = Host({JOURNAL: json.dumps({"type": "turn_start", "task": "earlier"}) + "\n"})
     sid = f"agentknit-{SID}"
-    app = app_on(server, AgentknitLane(lambda: [AK_CARD], host, "ash"))
+    app = app_on(server, AgentknitLane(host, "ash"), [AK_CARD])
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: sid in [r.id for r in app.rows])
         app._switch(sid)
@@ -314,7 +324,7 @@ async def test_a_claude_only_key_is_refused_on_a_lane_session() -> None:
     server.add_session("alpha")
     host = Host({})
     sid = f"codex-{THREAD}"
-    app = app_on(server, CodexLane(lambda: [CODEX_CARD], host, "ash"))
+    app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: sid in [r.id for r in app.rows])
         app._switch(sid)
@@ -330,10 +340,75 @@ async def test_a_failed_send_on_a_lane_gives_the_text_back() -> None:
     server.add_session("alpha")
     host = Host({}, reply='{"ok": false, "error": "boom"}\n')
     sid = f"agentknit-{SID}"
-    app = app_on(server, AgentknitLane(lambda: [AK_CARD], host, "ash"))
+    app = app_on(server, AgentknitLane(host, "ash"), [AK_CARD])
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: sid in [r.id for r in app.rows])
         app._switch(sid)
         await pilot.press("m", *"go on", "enter")
         await until(pilot, lambda: said(app, "not sent: agentknit: control socket: boom"))
         await until(pilot, lambda: app.query_one("#msg", MessageBox).text == "go on")
+
+
+async def test_a_lane_lists_from_the_census_the_app_ran_not_its_own() -> None:
+    """A lane never runs the census: one takes 15 to 45 s over ssh to every host, and
+    `_show_rows` draws on the UI thread, so a lane that ran its own would freeze the TUI
+    for that long on every poll. The lanes list from the cards of the census the app
+    ran (`refresh_panes`), and a session the census no longer lists leaves the list."""
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
+                                        "content": [{"type": "input_text", "text": "earlier"}]}))})
+    censuses: list[list[Json]] = [[CODEX_CARD, AK_CARD]]
+    fleet = Fleet(cards=lambda: censuses[-1], state=Path("unused-origins.json"), run=host,
+                  here="ash")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         panes=fleet.census, restarter=fleet,
+                         lanes=_lanes.lanes(fleet.run, fleet.here))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: {f"codex-{THREAD}", f"agentknit-{SID}"} <=
+                    {r.id for r in app.rows})
+        assert fleet.cards is not _tmux.cards  # the lanes' cards are the fleet's, not a census run
+        app._switch(f"codex-{THREAD}")
+        app._open(f"codex-{THREAD}")
+        await until(pilot, lambda: "earlier" in log_text(app))
+        censuses.append([AK_CARD])  # the Codex session ended: the next census no longer lists it
+        app.refresh_panes()
+        await until(pilot, lambda: f"codex-{THREAD}" not in [r.id for r in app.rows])
+        assert f"agentknit-{SID}" in [r.id for r in app.rows]
+        await until(pilot, lambda: app.current == f"agentknit-{SID}")  # the cursor's new row
+        assert "earlier" not in log_text(app)  # the transcript of the row that left is gone
+        assert not [a for a in host.ran if "agents.py" in a[-1]]  # no census ran on a host
+
+
+async def test_y_and_n_are_refused_on_a_lane_session() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({})
+    sid = f"agentknit-{SID}"
+    app = app_on(server, AgentknitLane(host, "ash"), [AK_CARD])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        await pilot.press("y")
+        await until(pilot, lambda: said(app, "this key is for Claude sessions only"))
+        await pilot.press("n")
+        await until(pilot, lambda: sum("this key is for Claude sessions only" in str(n.message)
+                                       for n in app._notifications) == 2)
+        assert host.ran == []
+
+
+async def test_start_is_refused_on_a_lane_session() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({})
+    sid = f"codex-{THREAD}"
+    app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
+    app.restarter = Fleet(cards=list, state=Path("unused-origins.json"), run=host, here="ash")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        await pilot.press("s")
+        await until(pilot, lambda: said(app, "this key is for Claude sessions only"))
+        # nothing was started: no host was asked where a session ran (the sweep of the
+        # Claude session that is disconnected is the app's own, not the key's)
+        assert not [a for a in host.ran if "queue --thread" in a[-1] or "tmux" in a[-1]]

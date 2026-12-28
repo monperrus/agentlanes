@@ -319,10 +319,11 @@ class RemoteSessions(App[None]):
                  typer: Callable[[_tmux.Pane, str], object] = _tmux.type_into,
                  restarter: _restart.Fleet | None = None,
                  accounts: Callable[[list[Account]], list[Account]] | None = None,
-                 lanes: list[_lanes.CodexLane | _lanes.AgentknitLane] | None = None) -> None:
+                 lanes: list[_lanes.Lane] | None = None) -> None:
         super().__init__()
         # Other harnesses (Codex, agentknit), each on its own lane: listed beside the Claude
         # sessions, read from the file it writes, sent to over what it speaks (`_lanes`).
+        # They list from the cards of each census (`_found_unattached`), never one of their own.
         self.lanes = lanes or []
         # Every account's sessions are listed; each session is driven with its account's
         # credentials. *creds* serves until *accounts* (discovery, rerun after each census,
@@ -832,12 +833,12 @@ class RemoteSessions(App[None]):
         view = self.views.get(self.current or "")
         return view if view is not None and view.dialog and self.current in self.unattached else None
 
-    def _lane_of(self, sid: str) -> _lanes.CodexLane | _lanes.AgentknitLane | None:
+    def _lane_of(self, sid: str) -> _lanes.Lane | None:
         """The lane that serves *sid*, None for a Claude session."""
         return next((l for l in self.lanes if sid in l.targets), None)
 
     @work(thread=True, group="events")
-    def _read_lane(self, lane: _lanes.CodexLane | _lanes.AgentknitLane, sid: str) -> None:
+    def _read_lane(self, lane: _lanes.Lane, sid: str) -> None:
         """Show *sid*'s transcript from the file its harness writes, whole each time: the
         file is tailed, not paged, so a redraw costs one read and never misses a line."""
         try:
@@ -953,7 +954,9 @@ class RemoteSessions(App[None]):
     def _found_unattached(self, found: dict[str, _unattached.Unattached]) -> None:
         self.unattached = found
         self.views = {k: v for k, v in self.views.items() if k in found and not v.gone}
-        if found:
+        for lane in self.lanes:  # the same census: what each other harness runs
+            lane.feed(self.restarter.last_cards if self.restarter else [])
+        if found or self.lanes:
             self.poll()
 
     @work(thread=True, group="send")
@@ -1018,8 +1021,7 @@ class RemoteSessions(App[None]):
         self._later(self._poll_soon, sid)
 
     @work(thread=True, group="send")
-    def _send_lane(self, lane: _lanes.CodexLane | _lanes.AgentknitLane, sid: str,
-                   text: str) -> None:
+    def _send_lane(self, lane: _lanes.Lane, sid: str, text: str) -> None:
         """Send *text* to *sid* over its harness's own channel; a failure gives the text
         back to the draft, as a send that fails on any lane does."""
         try:
@@ -1089,6 +1091,9 @@ class RemoteSessions(App[None]):
         self._later(self.notify, "⏹ interrupt sent")
 
     def action_allow(self) -> None:
+        if self._lane_of(self.current or "") is not None:
+            self._only_attached()  # says why
+            return
         if (view := self._dialog()) is not None and self.current is not None:
             if view.choices.get("1", "").startswith("Yes"):
                 self._press(self.current, "1")
@@ -1110,6 +1115,9 @@ class RemoteSessions(App[None]):
         self.push_screen(AskScreen(perm.questions), answered)
 
     def action_deny(self) -> None:
+        if self._lane_of(self.current or "") is not None:
+            self._only_attached()  # says why
+            return
         if self._dialog() is not None and self.current is not None:
             self._press(self.current, "Escape")
             return
@@ -1205,8 +1213,10 @@ class RemoteSessions(App[None]):
     def action_start(self) -> None:
         """Start the highlighted archived session again: restored, then resumed."""
         r = self._row(self.current)
-        if r is None or not r.archived or self.restarter is None or r.id in self.starting \
-                or self._lane_of(r.id) is not None:
+        if r is not None and self._lane_of(r.id) is not None:
+            self._only_attached()  # says why
+            return
+        if r is None or not r.archived or self.restarter is None or r.id in self.starting:
             return
         self.starting.add(r.id)
         self.notify("⏳ looking for where it ran, then starting it there")

@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda known: _accounts.discover(fleet.hosts, fleet.run, fleet.here, known))
         RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes,
                        restarter=fleet, accounts=accounts,
-                       lanes=_lanes.lanes(fleet.cards, fleet.run, fleet.here)).run()
+                       lanes=_lanes.lanes(fleet.run, fleet.here)).run()
     return 0
 
 
