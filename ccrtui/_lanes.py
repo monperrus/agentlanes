@@ -254,6 +254,13 @@ def agentknit_entries(lines: list[str]) -> list[Entry]:
     return out
 
 
+def agentknit_model(x: Json) -> str:
+    """The model in a card's `x-fleet`: the census names it `backend`, "unknown" when the
+    session's record has none."""
+    model = x.get("model") or x.get("backend") or ""
+    return "" if model == "unknown" else str(model)
+
+
 def agentknit_targets(cards: list[Json]) -> dict[str, Target]:
     """An `agentknit-<sid>` target for every card with an `agentknit-control` interface."""
     out: dict[str, Target] = {}
@@ -280,7 +287,7 @@ def agentknit_targets(cards: list[Json]) -> dict[str, Target]:
             id=f"agentknit-{sid}", title=c.get("name") or sid, host=x.get("host") or "",
             cwd=x.get("cwd") or "", thread=sid, journal=journal, control=control,
             pane=next((p for u in urls if (p := pane_of(u))), None),
-            started_at=x.get("started_at") or "", model=x.get("model") or "")
+            started_at=x.get("started_at") or "", model=agentknit_model(x))
     return out
 
 

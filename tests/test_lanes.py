@@ -27,6 +27,7 @@ from ccrtui._lanes import (
     codex_targets,
     control_request,
 )
+from ccrtui._model import footer
 from ccrtui._restart import Fleet
 from ccrtui._tmux import pane_of
 
@@ -540,3 +541,22 @@ async def test_start_is_refused_on_a_lane_session() -> None:
         # nothing was started: no host was asked where a session ran (the sweep of the
         # Claude session that is disconnected is the app's own, not the key's)
         assert not [a for a in host.ran if "queue --thread" in a[-1] or "tmux" in a[-1]]
+
+
+@pytest.mark.parametrize(("facts", "shown"), [
+    ({"backend": "zai-glm-5-4"}, "💻 ash · 🧠 zai-glm-5-4"),
+    ({"backend": "unknown"}, "💻 ash"),
+    ({}, "💻 ash"),
+])
+def test_an_agentknit_row_names_its_model(facts: Json, shown: str) -> None:
+    """The census gives an agentknit session's model as `x-fleet.backend`."""
+    lane = _lanes.AgentknitLane(Host({}), "ash")
+    lane.feed([{**AK_CARD, "x-fleet": {**AK_CARD["x-fleet"], **facts}}])
+    row, = lane.rows()
+    assert footer(row) == shown
+
+
+def test_a_codex_row_does_not_take_its_backend_for_a_model() -> None:
+    card_ = {**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "backend": "codex"}}
+    target, = codex_targets([card_]).values()
+    assert target.model == ""

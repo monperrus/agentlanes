@@ -47,6 +47,7 @@ could be neither read nor told from another session of the same thread.
 |---|---|---|
 | `supportedInterfaces[].url` | `agentknit-control://<host>/<user>//<socket path>` | the control socket's path on its host |
 | `x-fleet.session` | the session id | the row's id |
+| `x-fleet.backend` | the model, `unknown` when the session's record has none | the model under the message box |
 | `x-fleet.read[]` | `{"means": "agentknit-journal", "address": "<journal path>", "host": "<host>"}` | the transcript |
 
 The socket's path starts with `/`, so the URL has two slashes after the user:
@@ -147,7 +148,6 @@ one. It cannot interrupt a turn.
   account on a host cannot be sent to.
 - A turn that runs many tools can fill the 256 KiB read with tool calls and results alone.
   The transcript then shows no text until the turn ends.
-- The model of a Codex or agentknit session is not shown: the census card does not carry it
-  as `x-fleet.model`.
+- The model of a Codex session is not shown: the census card does not carry it.
 - A lane session shows ⚙️ running whatever it does: the TUI does not read whether it is busy.
 - A message that fails to send is given back to the message box, with the reason.
