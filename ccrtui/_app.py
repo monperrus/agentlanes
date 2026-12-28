@@ -32,7 +32,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _bridge, _diagnose, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
+from . import _bridge, _diagnose, _lanes, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
 from ._accounts import Account
 from ._model import (
     MAY_ASK,
@@ -320,8 +320,13 @@ class RemoteSessions(App[None]):
                  panes: Callable[[], dict[str, _tmux.Pane]] | None = None,
                  typer: Callable[[_tmux.Pane, str], object] = _tmux.type_into,
                  restarter: _restart.Fleet | None = None,
-                 accounts: Callable[[list[Account]], list[Account]] | None = None) -> None:
+                 accounts: Callable[[list[Account]], list[Account]] | None = None,
+                 lanes: list[_lanes.Lane] | None = None) -> None:
         super().__init__()
+        # Other harnesses (Codex, agentknit), each on its own lane: listed beside the Claude
+        # sessions, read from the file it writes, sent to over what it speaks (`_lanes`).
+        # They list from the cards of each census (`_found_unattached`), never one of their own.
+        self.lanes = lanes or []
         # Every account's sessions are listed; each session is driven with its account's
         # credentials. *creds* serves until *accounts* (discovery, rerun after each census,
         # given the accounts known so far) finds any; without it, *creds* is the only account.
@@ -556,6 +561,7 @@ class RemoteSessions(App[None]):
         if not self.show_archived:  # first: claude.ai and the phone do not show them
             rows = [_unattached.row(u, v) for u in self.unattached.values()
                     if not ((v := self.views.get(u.id)) and v.gone)] + rows
+            rows = [r for lane in self.lanes for r in lane.rows()] + rows
         t = self.query_one("#sessions", DataTable)
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
@@ -678,6 +684,9 @@ class RemoteSessions(App[None]):
             if (v := self.views.get(sid)) is not None:
                 self._show_view(sid, v)
             self._look(sid)
+            return
+        if lane := self._lane_of(sid):
+            self._read_lane(lane, sid)
             return
         self.load_events(sid, self.history, fill=True)
 
@@ -824,8 +833,42 @@ class RemoteSessions(App[None]):
         view = self.views.get(self.current or "")
         return view if view is not None and view.dialog and self.current in self.unattached else None
 
+    def _lane_of(self, sid: str) -> _lanes.Lane | None:
+        """The lane that serves *sid*, None for a Claude session."""
+        return next((l for l in self.lanes if sid in l.targets), None)
+
+    @work(thread=True, group="events")
+    def _read_lane(self, lane: _lanes.Lane, sid: str) -> None:
+        """Show *sid*'s transcript from the file its harness writes, whole each time: the
+        file is tailed, not paged, so a redraw costs one read and never misses a line."""
+        try:
+            entries = lane.read(sid)
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            self._later(self._fail, err)
+            return
+        self._later(self._show_entries, sid, entries)
+
+    def _show_entries(self, sid: str, entries: list[Entry]) -> None:
+        if sid != self.current:
+            return
+        log = self.query_one("#log", Transcript)
+        follow = log.following
+        if not entries:
+            return
+        log.clear()
+        for entry in entries:
+            log.write(render_entry(entry), scroll_end=follow)
+        self._show_pending()
+        for entry in entries:  # the transcript now shows what was sent: it leaves the outbox
+            if entry.kind == "you":
+                self._arrived(sid, entry.text)
+
     def _only_attached(self) -> bool:
         """Whether the current session is on Remote Control; says so when it is not."""
+        if (lane := self._lane_of(self.current or "")) is not None:
+            self.notify(f"{lane.kind} session: this key is for Claude sessions only",
+                        severity="warning")
+            return False
         if self.current not in self.unattached:
             return True
         self.notify("not on Remote Control: do this in its tmux pane "
@@ -863,6 +906,9 @@ class RemoteSessions(App[None]):
                     or (datetime.now() - at).total_seconds() > LOOK_EVERY:
                 self._look(sid)
         if self.current in self.unattached:
+            return
+        if self.current and (lane := self._lane_of(self.current)) is not None:
+            self._read_lane(lane, self.current)
             return
         if self.current:
             self.load_events(self.current, POLL_EVENTS)
@@ -908,11 +954,16 @@ class RemoteSessions(App[None]):
     def _found_unattached(self, found: dict[str, _unattached.Unattached]) -> None:
         self.unattached = found
         self.views = {k: v for k, v in self.views.items() if k in found and not v.gone}
-        if found:
+        for lane in self.lanes:  # the same census: what each other harness runs
+            lane.feed(self.restarter.last_cards if self.restarter else [])
+        if found or self.lanes:
             self.poll()
 
     @work(thread=True, group="send")
     def send(self, sid: str, text: str) -> None:
+        if (lane := self._lane_of(sid)) is not None:
+            self._send_lane(lane, sid, text)
+            return
         if self.find_panes is not None:
             self._type(sid, text)
             return
@@ -969,6 +1020,18 @@ class RemoteSessions(App[None]):
             self._later(self._show_dialog, text, dialog)
         self._later(self._poll_soon, sid)
 
+    @work(thread=True, group="send")
+    def _send_lane(self, lane: _lanes.Lane, sid: str, text: str) -> None:
+        """Send *text* to *sid* over its harness's own channel; a failure gives the text
+        back to the draft, as a send that fails on any lane does."""
+        try:
+            lane.send(sid, text)
+        except (OSError, ValueError, LookupError, subprocess.SubprocessError) as err:
+            detail = getattr(err, "stderr", None) or str(err)
+            self._later(self._unsent, sid, text, f"{lane.kind}: {detail.strip()}")
+            return
+        self._later(self._poll_soon, sid)
+
     def _show_dialog(self, command: str, screen: str) -> None:
         """What the dialog *command* opened in the pane showed, before it was closed."""
         lines = [ln.rstrip() for ln in screen.splitlines() if ln.strip()]
@@ -979,7 +1042,9 @@ class RemoteSessions(App[None]):
         """Read *sid*'s transcript a few times soon after a send, not only at the next
         poll: the prompt reaches the API a second or a few after it was typed."""
         def again() -> None:
-            if self.current == sid:
+            if self.current == sid and (lane := self._lane_of(sid)) is not None:
+                self._read_lane(lane, sid)
+            elif self.current == sid:
                 self.load_events(sid, POLL_EVENTS)
         for delay in SENT_POLLS:
             if delay:
@@ -1014,6 +1079,9 @@ class RemoteSessions(App[None]):
             if self._dialog() is None:  # on a dialog Escape means no: that is `n`
                 self._later(self._press, sid, "Escape")
             return
+        if (lane := self._lane_of(sid)) is not None:
+            self.notify(f"{lane.kind} session: no interrupt over this lane", severity="warning")
+            return
         try:
             _api.send_control_request(self.http, self._creds(sid), sid, {"subtype": "interrupt"},
                                       client_platform=self.platform)
@@ -1023,6 +1091,9 @@ class RemoteSessions(App[None]):
         self._later(self.notify, "⏹ interrupt sent")
 
     def action_allow(self) -> None:
+        if self._lane_of(self.current or "") is not None:
+            self._only_attached()  # says why
+            return
         if (view := self._dialog()) is not None and self.current is not None:
             if view.choices.get("1", "").startswith("Yes"):
                 self._press(self.current, "1")
@@ -1044,6 +1115,9 @@ class RemoteSessions(App[None]):
         self.push_screen(AskScreen(perm.questions), answered)
 
     def action_deny(self) -> None:
+        if self._lane_of(self.current or "") is not None:
+            self._only_attached()  # says why
+            return
         if self._dialog() is not None and self.current is not None:
             self._press(self.current, "Escape")
             return
@@ -1139,6 +1213,9 @@ class RemoteSessions(App[None]):
     def action_start(self) -> None:
         """Start the highlighted archived session again: restored, then resumed."""
         r = self._row(self.current)
+        if r is not None and self._lane_of(r.id) is not None:
+            self._only_attached()  # says why
+            return
         if r is None or not r.archived or self.restarter is None or r.id in self.starting:
             return
         self.starting.add(r.id)

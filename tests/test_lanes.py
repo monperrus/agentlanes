@@ -1,0 +1,521 @@
+"""The lanes to Codex and agentknit: what each lists, reads and sends, on canned records."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shlex
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ccremote import Credentials
+from ccremote.testing import OAUTH, TRUSTED, FakeServer
+from textual.widgets import RichLog
+
+from ccrtui import RemoteSessions, _lanes, _tmux
+from ccrtui._app import MessageBox
+from ccrtui._lanes import (
+    AgentknitLane,
+    CodexLane,
+    agentknit_entries,
+    agentknit_targets,
+    codex_entries,
+    codex_targets,
+    control_request,
+)
+from ccrtui._restart import Fleet
+from ccrtui._tmux import pane_of
+
+Json = dict[str, Any]
+THREAD = "01a00000-0000-7000-8000-000000000001"
+SID = "3762aa54ac3d"
+ROLLOUT = "/home/m/.codex/sessions/2026/12/27/rollout-2026-12-27T17-00-24-" + THREAD + ".jsonl"
+JOURNAL = f"/home/m/.local/share/agent_probe/zai-glm-5-4/{SID}_journal.jsonl"
+SOCKET = f"/home/m/.local/share/agent_probe/zai-glm-5-4/{SID}_control.sock"
+
+
+def card(name: str, harness: str, host: str, *urls: str,
+         read: tuple[tuple[str, str], ...] = ()) -> Json:
+    return {
+        "name": name,
+        "supportedInterfaces": [{"url": u, "protocolBinding": u.partition("://")[0]} for u in urls],
+        "x-fleet": {"id": f"{harness}:{host}:robert:{name}", "harness": harness, "host": host,
+                    "cwd": f"/home/m/{name}", "session": THREAD if harness == "codex" else SID,
+                    "started_at": "2026-12-27T17:00:00+0100",
+                    "read": [{"means": m, "address": a, "host": host} for m, a in read]},
+    }
+
+
+CODEX_CARD = card("watch", "codex", "ash",
+                  "tmux://ash/hud:5.0?pane=%25986&socket=%2Ftmp%2Ftmux-1001%2Fdefault",
+                  f"codex-queue://ash/robert/{THREAD}",
+                  read=(("codex-rollout", ROLLOUT),))
+AK_URL = f"agentknit-control://ash/robert/{SOCKET}"  # as agents.py writes it: the socket's path
+AK_CARD = card("hud", "agentknit", "ash", AK_URL,
+               read=(("agentknit-journal", JOURNAL),))
+
+
+class Host:
+    """What the hosts answer: a transcript per path, the control socket's reply, what was run."""
+
+    def __init__(self, files: dict[str, str], reply: str = '{"ok": true}\n') -> None:
+        self.files, self.reply = files, reply
+        self.ran: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> str:
+        self.ran.append(argv)
+        script = argv[-1]
+        if "socket.socket" in script:  # the control socket request
+            return self.reply
+        if "tail -c" not in script:  # a send: nothing to answer
+            return ""
+        path = next((f for f in self.files if f in script), "")
+        if not path:
+            raise subprocess.CalledProcessError(1, argv, stderr="tail: cannot open 'x': No such file")
+        return self.files[path][-_lanes.TAIL:]
+
+
+def rollout(*records: Json) -> str:
+    return "".join(json.dumps(r) + "\n" for r in records)
+
+
+def item(payload: Json) -> Json:
+    return {"type": "response_item", "payload": payload}
+
+
+def event(payload: Json) -> Json:
+    return {"type": "event_msg", "payload": payload}
+
+
+def test_codex_entries_reads_a_rollout() -> None:
+    text = rollout(
+        {"type": "session_meta", "payload": {"id": THREAD, "cwd": "/home/m/watch"}},
+        item({"type": "message", "role": "developer",
+              "content": [{"type": "input_text", "text": "You are Codex"}]}),
+        item({"type": "message", "role": "user",
+              "content": [{"type": "input_text", "text": "first kernel patch merged"}]}),
+        item({"type": "reasoning", "summary": [], "encrypted_content": "gAAAA"}),
+        item({"type": "custom_tool_call", "name": "exec", "input": "await tools.exec_command({})"}),
+        item({"type": "custom_tool_call_output", "output": [{"type": "input_text", "text": "ok"}]}),
+        item({"type": "message", "role": "assistant",
+              "content": [{"type": "output_text", "text": "Documented."}]}),
+        event({"type": "task_complete", "last_agent_message": "Documented."}),
+    )
+    assert [(e.kind, e.text, e.who) for e in codex_entries(text.split("\n"))] == [
+        ("you", "first kernel patch merged", ""),
+        ("tool", "await tools.exec_command({})", "exec"),
+        ("result", "ok", ""),
+        ("assistant", "Documented.", ""),
+        ("turn", "", ""),
+    ]
+
+
+def test_codex_entries_shows_what_was_typed_not_what_the_harness_said() -> None:
+    """Codex writes its instructions into the rollout as messages of the `user` role, marked by
+    `content_item_kinds` (`agents_md.instructions`, `environments.environment_context`); what
+    the operator typed is `user.text`. An older rollout carries no kinds: its user messages
+    are shown. Shown as typed, the instructions read as something you said (seen live,
+    2026-12-28)."""
+    def user(text: str, kinds: list[str] | None) -> Json:
+        p: Json = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+        if kinds is not None:
+            p["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": kinds}
+        return item(p)
+    lines = [json.dumps(r) for r in (
+        user("# AGENTS.md instructions\n<INSTRUCTIONS>", ["agents_md.instructions",
+                                                           "environments.environment_context"]),
+        user("<environment_context>", ["environments.environment_context"]),
+        user("first kernel patch merged", ["user.text"]),
+        user("no kinds here: an older rollout", None),
+    )]
+    assert [(e.kind, e.text) for e in codex_entries(lines)] == [
+        ("you", "first kernel patch merged"), ("you", "no kinds here: an older rollout")]
+
+
+def test_codex_entries_skips_what_it_cannot_read() -> None:
+    lines = ["not json", json.dumps({"type": "turn_context"}), json.dumps({"type": "response_item"}),
+             json.dumps(item({"type": "message", "role": "user", "content": "a string"}))]
+    assert codex_entries(lines) == []
+
+
+def test_agentknit_entries_reads_a_journal() -> None:
+    lines = [json.dumps(r) for r in (
+        {"seq": 1, "type": "turn_start", "task": "add the lanes"},
+        {"seq": 2, "type": "message", "msg": {"role": "user", "content": [{"type": "text",
+                                                                           "text": "add the lanes"}]}},
+        {"seq": 3, "type": "tool_start", "call_id": "c1", "name": "exec_shell",
+         "args": {"command": "ls"}},
+        {"seq": 4, "type": "tool_end", "call_id": "c1", "name": "exec_shell", "result": "a.json"},
+        {"seq": 5, "type": "message", "msg": {"role": "assistant", "content": [{"type": "text",
+                                                                              "text": "Done."}]}},
+        {"seq": 6, "type": "turn_end"},
+        {"seq": 7, "type": "reset_messages", "reason": "compaction", "messages": []},
+    )]
+    assert [(e.kind, e.text, e.who) for e in agentknit_entries(lines)] == [
+        ("you", "add the lanes", ""),
+        ("tool", "ls", "exec_shell"),
+        ("result", "a.json", ""),
+        ("assistant", "Done.", ""),
+        ("turn", "", ""),
+    ]
+
+
+def test_agentknit_entries_shows_the_task_once() -> None:
+    # a turn's task is both `turn_start` and the user `message` that follows, which also
+    # carries the harness's own lines: the task is the line shown
+    lines = [json.dumps(r) for r in (
+        {"type": "turn_start", "task": "hello"},
+        {"type": "message", "msg": {"role": "user", "content": [{"type": "text", "text": "hello\n"
+                                                                     "<session_time>x</session_time>"}]}},
+    )]
+    assert [(e.kind, e.text) for e in agentknit_entries(lines)] == [("you", "hello")]
+
+
+def test_agentknit_entries_reads_a_live_journal() -> None:
+    """A record as a live session writes it (`392b25c1f6b2`, 2026-12-28): the message text is
+    a plain string, not a list of blocks. The first parser read blocks only, so no real
+    session ever showed its replies."""
+    lines = [json.dumps(r) for r in (
+        {"seq": 1, "ts": "2026-12-28T09:28:14.618+01:00", "type": "turn_start", "task": "say PONG"},
+        {"seq": 2, "type": "message", "msg": {"role": "user", "content": "say PONG\n\n<session_time>x"
+                                                               "</session_time>"}},
+        {"seq": 3, "ts": "2026-12-28T09:28:24.982+01:00", "type": "message",
+         "msg": {"role": "assistant", "content": "PONG", "ts": "2026-12-28T09:28:24+01:00"}},
+        {"seq": 4, "type": "turn_end"},
+    )]
+    assert [(e.kind, e.text) for e in agentknit_entries(lines)] == [
+        ("you", "say PONG"), ("assistant", "PONG"), ("turn", "")]
+
+
+def test_agentknit_entries_shows_a_tool_calling_message_once() -> None:
+    """An assistant message that calls tools carries them as `tool_calls` and no text: the
+    `tool_start` records that follow say the same, so it is not shown."""
+    lines = [json.dumps(r) for r in (
+        {"type": "message", "msg": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "exec_shell", "arguments": "{}"}}]}},
+        {"type": "tool_start", "call_id": "c1", "name": "exec_shell", "args": {"command": "ls"}},
+    )]
+    assert [(e.kind, e.text, e.who) for e in agentknit_entries(lines)] == [("tool", "ls", "exec_shell")]
+
+
+def test_targets_come_from_the_cards() -> None:
+    assert codex_targets([CODEX_CARD]) == {f"codex-{THREAD}": _lanes.Target(
+        id=f"codex-{THREAD}", title="watch", host="ash", cwd="/home/m/watch", thread=THREAD,
+        journal=ROLLOUT, pane=pane_of(CODEX_CARD["supportedInterfaces"][0]["url"]),
+        started_at="2026-12-27T17:00:00+0100")}
+    assert agentknit_targets([AK_CARD]) == {f"agentknit-{SID}": _lanes.Target(
+        id=f"agentknit-{SID}", title="hud", host="ash", cwd="/home/m/hud", thread=SID,
+        journal=JOURNAL, control=SOCKET,
+        started_at="2026-12-27T17:00:00+0100")}
+    assert codex_targets([AK_CARD]) == {} and agentknit_targets([CODEX_CARD]) == {}
+
+
+def test_an_agentknit_target_needs_the_socket_path_and_the_session() -> None:
+    # the URL names the socket by its path: without it there is nothing to talk to
+    bare = card("hud", "agentknit", "ash", f"agentknit-control://ash/robert/{SID}")
+    assert agentknit_targets([bare]) == {}
+    # a socket in a session dir (`control.sock`): the card's own session says which one
+    in_dir = card("hud", "agentknit", "ash", "agentknit-control://ash/robert//tmp/s/control.sock")
+    assert agentknit_targets([in_dir]) == {f"agentknit-{SID}": _lanes.Target(
+        id=f"agentknit-{SID}", title="hud", host="ash", cwd="/home/m/hud", thread=SID,
+        journal="", control="/tmp/s/control.sock", started_at="2026-12-27T17:00:00+0100")}
+    # the path is percent-encoded, as a URL is
+    quoted = card("hud", "agentknit", "ash", "agentknit-control://ash/robert//tmp/s%20x/a_control.sock")
+    assert agentknit_targets([quoted])[f"agentknit-{SID}"].control == "/tmp/s x/a_control.sock"
+
+
+def test_a_card_without_its_rollout_is_no_codex_target() -> None:
+    bare = card("watch", "codex", "ash", f"codex-queue://ash/robert/{THREAD}")
+    assert codex_targets([bare]) == {}
+
+
+def test_codex_lane_reads_the_rollout_and_queues_a_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", "/home/m")
+    host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
+                                        "content": [{"type": "input_text", "text": "hi"}]}))})
+    lane = CodexLane(host, "cedar")
+    lane.feed([CODEX_CARD])
+    rows = lane.rows()
+    assert [(r.id, r.title, r.host, r.summary) for r in rows] == [
+        (f"codex-{THREAD}", "watch", "ash", "codex · /home/m/watch")]
+    assert [e.text for e in lane.read(f"codex-{THREAD}")] == ["hi"]
+    assert host.ran[-1][:3] == ["ssh", "-o", "BatchMode=yes"]  # cedar → ash
+    assert shlex.split(host.ran[-1][-1])[:3] == ["tail", "-c", str(_lanes.TAIL)]
+    assert lane.send(f"codex-{THREAD}", "go on") == "queued"
+    assert shlex.split(host.ran[-1][-1])[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]
+
+
+def test_codex_send_uses_the_real_cli_not_a_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = Host({})
+    monkeypatch.setenv("HOME", "/home/m")
+    monkeypatch.setenv("WAKE_CODEX", "/opt/codex --profile x")
+    lane = CodexLane(host, "ash")
+    lane.feed([CODEX_CARD])
+    lane.send(f"codex-{THREAD}", "go on")
+    script = shlex.split(host.ran[-1][-1])
+    assert script[:3] == ["python3", "-c", _lanes.CODEX_QUEUE_SCRIPT]
+    assert script[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]
+    assert "os.environ['WAKE_CODEX']" in script[2]  # the override is read on the host
+    assert lane.read("codex-none") == []
+    with pytest.raises(LookupError):
+        lane.send("codex-none", "x")
+
+
+def test_codex_send_finds_the_cli_on_the_sessions_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Codex CLI is looked for on the host of the session, not on the machine the TUI runs
+    on: the paths found here (`~/.local/bin/node`, a codex.js under ~/no-backup) exist
+    on no other host, and a send to hazelbranch failed on exactly that (2026-12-28). The
+    command the host runs asks `wake.codex_exe` there, beside `agents.py` on every host."""
+    monkeypatch.delenv("WAKE_CODEX", raising=False)
+    seen: list[list[str]] = []
+    monkeypatch.setenv("HOME", "/home/m")  # the path given to the host is this user's ~/bin
+
+    def host(argv: list[str]) -> str:
+        seen.append(argv)
+        return ""  # codex queue says nothing on success
+    lane = CodexLane(host, "ash")
+    lane.feed([{**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "host": "hazelbranch"}}])
+    assert lane.send(f"codex-{THREAD}", "go on") == "queued"
+    assert seen[-1][0] == "ssh" and seen[-1][7] == "hazelbranch"  # to the session's host
+    script = seen[-1][-1]
+    assert "import wake" in script and "codex_exe()" in script  # resolved there
+    words = shlex.split(script)
+    assert words[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]  # the thread and the text travel
+    assert "'--resume'" in words[2]  # and the queue command is built there
+    assert "/home/robert/.local/bin/node" not in script  # nothing found here is sent there
+    # the same host: no ssh
+    lane = CodexLane(host, "ash")
+    lane.feed([{**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "host": "ash"}}])
+    lane.send(f"codex-{THREAD}", "go on")
+    assert seen[-1][0] == "sh"
+
+
+def test_the_queue_script_runs_as_the_host_would_run_it(tmp_path: Path) -> None:
+    """The script itself, run for real: a fake `wake.py` beside a fake `agents.py` names a fake
+    Codex, and the script runs `queue` with the thread and the text it was given. The fake host
+    of the other tests answers any command: it could not see a wrong `sys.argv` index."""
+    (tmp_path / "wake.py").write_text(f"def codex_exe():\n    return [{str(tmp_path / 'codex')!r}]\n")
+    (tmp_path / "agents.py").write_text("")
+    (tmp_path / "codex").write_text('#!/bin/sh\necho "ran: $*"\n')
+    (tmp_path / "codex").chmod(0o755)
+
+    def run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["python3", "-c", _lanes.CODEX_QUEUE_SCRIPT,
+                               str(tmp_path / "agents.py"), *args],
+                              capture_output=True, text=True, check=False,
+                              env={**os.environ, **env})
+
+    r = run("thread-1", "two words")
+    assert (r.returncode, r.stdout) == (0, "ran: queue --thread thread-1 --message two words --resume\n")
+    r = run("t", "x", WAKE_CODEX="/bin/echo --override")
+    assert r.stdout == "--override queue --thread t --message x --resume\n"
+    (tmp_path / "wake.py").write_text("def codex_exe():\n    return None\n")
+    r = run("t", "x")
+    assert (r.returncode, r.stderr.strip()) == (1, "codex not installed")
+
+
+def test_a_missing_transcript_reads_as_empty() -> None:
+    lane = CodexLane(Host({}), "ash")
+    lane.feed([CODEX_CARD])
+    assert lane.read(f"codex-{THREAD}") == []
+
+
+def test_agentknit_lane_reads_the_journal_and_sends_over_the_control_socket() -> None:
+    host = Host({JOURNAL: json.dumps({"type": "turn_start", "task": "hi"}) + "\n"})
+    lane = AgentknitLane(host, "cedar")
+    lane.feed([AK_CARD])
+    assert [r.id for r in lane.rows()] == [f"agentknit-{SID}"]
+    assert [e.text for e in lane.read(f"agentknit-{SID}")] == ["hi"]
+    assert lane.send(f"agentknit-{SID}", "go on") == "queued"
+    script = shlex.split(host.ran[-1][-1])
+    assert script[:3] == ["python3", "-c", _lanes.CONTROL_SCRIPT]
+    assert script[3] == SOCKET  # the socket's path on the host
+    assert json.loads(script[4]) == {"cmd": "send", "message": "go on"}
+    assert host.ran[-1][:3] == ["ssh", "-o", "BatchMode=yes"]
+
+
+def test_a_refused_control_request_is_an_error() -> None:
+    host = Host({}, reply='{"ok": false, "error": "unknown cmd"}\n')
+    lane = AgentknitLane(host, "ash")
+    lane.feed([AK_CARD])
+    with pytest.raises(OSError, match="unknown cmd"):
+        lane.send(f"agentknit-{SID}", "go on")
+
+
+def test_control_request_parses_the_reply() -> None:
+    host = Host({}, reply='{"ok": true, "busy": false, "pending": 0, "session_id": "x"}\n')
+    assert control_request(host, "ash", "ash", SOCKET, {"cmd": "status"}) == {
+        "ok": True, "busy": False, "pending": 0, "session_id": "x"}
+    assert host.ran == [["sh", "-c", shlex.join(["python3", "-c", _lanes.CONTROL_SCRIPT, SOCKET,
+                                                 json.dumps({"cmd": "status"})])]]
+
+
+def test_both_lanes_list_from_the_cards_they_are_given() -> None:
+    cx, ak = _lanes.lanes(Host({}), "ash")
+    assert cx.rows() == ak.rows() == []  # no census yet: nothing is listed
+    for lane in (cx, ak):
+        lane.feed([CODEX_CARD, AK_CARD])
+    assert [r.id for r in cx.rows()] == [f"codex-{THREAD}"]
+    assert [r.id for r in ak.rows()] == [f"agentknit-{SID}"]
+    for lane in (cx, ak):
+        lane.feed([])  # a census that lists neither: both leave the list
+    assert cx.rows() == ak.rows() == []
+
+
+# --- the app on a lane -----------------------------------------------------------
+
+async def until(pilot: object, cond: Callable[[], bool], timeout: float = 5.0) -> None:
+    for _ in range(int(timeout / 0.05)):
+        if cond():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("condition not met")
+
+
+def log_text(app: RemoteSessions) -> str:
+    return "\n".join(line.text for line in app.query_one("#log", RichLog).lines)
+
+
+def said(app: RemoteSessions, text: str) -> bool:
+    return any(text in str(n.message) for n in app._notifications)
+
+
+def app_on(server: FakeServer, lane: CodexLane | AgentknitLane,
+           cards: list[Json]) -> RemoteSessions:
+    """An app over *lane*, listed from *cards* as a census would give them."""
+    lane.feed(cards)
+    return RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                          lanes=[lane])
+
+
+async def test_a_codex_session_is_listed_read_and_sent_over_its_lane() -> None:
+    server = FakeServer()
+    claude = server.add_session("alpha")
+    host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
+                                        "content": [{"type": "input_text", "text": "earlier"}]}))})
+    sid = f"codex-{THREAD}"
+    app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == sid and sid in [r.id for r in app.rows])
+        app._switch(sid)
+        app._open(sid)
+        await until(pilot, lambda: "earlier" in log_text(app))
+        await pilot.press("m", *"go on", "enter")
+        await until(pilot, lambda: any("codex_exe()" in a[-1] for a in host.ran))
+        assert app.outbox == {sid: ["go on"]}  # until its transcript shows it
+        assert not [e for e in server.sessions[claude].inbound if e["event_type"] == "user"]
+
+
+async def test_an_agentknit_session_is_listed_read_and_sent_over_its_lane() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({JOURNAL: json.dumps({"type": "turn_start", "task": "earlier"}) + "\n"})
+    sid = f"agentknit-{SID}"
+    app = app_on(server, AgentknitLane(host, "ash"), [AK_CARD])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        app._open(sid)
+        await until(pilot, lambda: "earlier" in log_text(app))
+        await pilot.press("m", *"go on", "enter")
+        await until(pilot, lambda: any("socket.socket" in a[-1] for a in host.ran))
+        assert app.outbox == {sid: ["go on"]}
+
+
+async def test_a_claude_only_key_is_refused_on_a_lane_session() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({})
+    sid = f"codex-{THREAD}"
+    app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        await pilot.press("i")
+        await until(pilot, lambda: said(app, "no interrupt over this lane"))
+        await pilot.press("e")
+        await until(pilot, lambda: said(app, "this key is for Claude sessions only"))
+        assert host.ran == []
+
+
+async def test_a_failed_send_on_a_lane_gives_the_text_back() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({}, reply='{"ok": false, "error": "boom"}\n')
+    sid = f"agentknit-{SID}"
+    app = app_on(server, AgentknitLane(host, "ash"), [AK_CARD])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        await pilot.press("m", *"go on", "enter")
+        await until(pilot, lambda: said(app, "not sent: agentknit: control socket: boom"))
+        await until(pilot, lambda: app.query_one("#msg", MessageBox).text == "go on")
+
+
+async def test_a_lane_lists_from_the_census_the_app_ran_not_its_own() -> None:
+    """A lane never runs the census: one takes 15 to 45 s over ssh to every host, and
+    `_show_rows` draws on the UI thread, so a lane that ran its own would freeze the TUI
+    for that long on every poll. The lanes list from the cards of the census the app
+    ran (`refresh_panes`), and a session the census no longer lists leaves the list."""
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({ROLLOUT: rollout(item({"type": "message", "role": "user",
+                                        "content": [{"type": "input_text", "text": "earlier"}]}))})
+    censuses: list[list[Json]] = [[CODEX_CARD, AK_CARD]]
+    fleet = Fleet(cards=lambda: censuses[-1], state=Path("unused-origins.json"), run=host,
+                  here="ash")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         panes=fleet.census, restarter=fleet,
+                         lanes=_lanes.lanes(fleet.run, fleet.here))
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: {f"codex-{THREAD}", f"agentknit-{SID}"} <=
+                    {r.id for r in app.rows})
+        assert fleet.cards is not _tmux.cards  # the lanes' cards are the fleet's, not a census run
+        app._switch(f"codex-{THREAD}")
+        app._open(f"codex-{THREAD}")
+        await until(pilot, lambda: "earlier" in log_text(app))
+        censuses.append([AK_CARD])  # the Codex session ended: the next census no longer lists it
+        app.refresh_panes()
+        await until(pilot, lambda: f"codex-{THREAD}" not in [r.id for r in app.rows])
+        assert f"agentknit-{SID}" in [r.id for r in app.rows]
+        await until(pilot, lambda: app.current == f"agentknit-{SID}")  # the cursor's new row
+        assert "earlier" not in log_text(app)  # the transcript of the row that left is gone
+        assert not [a for a in host.ran if "agents.py" in a[-1]]  # no census ran on a host
+
+
+async def test_y_and_n_are_refused_on_a_lane_session() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({})
+    sid = f"agentknit-{SID}"
+    app = app_on(server, AgentknitLane(host, "ash"), [AK_CARD])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        await pilot.press("y")
+        await until(pilot, lambda: said(app, "this key is for Claude sessions only"))
+        await pilot.press("n")
+        await until(pilot, lambda: sum("this key is for Claude sessions only" in str(n.message)
+                                       for n in app._notifications) == 2)
+        assert host.ran == []
+
+
+async def test_start_is_refused_on_a_lane_session() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    host = Host({})
+    sid = f"codex-{THREAD}"
+    app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
+    app.restarter = Fleet(cards=list, state=Path("unused-origins.json"), run=host, here="ash")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        await pilot.press("s")
+        await until(pilot, lambda: said(app, "this key is for Claude sessions only"))
+        # nothing was started: no host was asked where a session ran (the sweep of the
+        # Claude session that is disconnected is the app's own, not the key's)
+        assert not [a for a in host.ran if "queue --thread" in a[-1] or "tmux" in a[-1]]

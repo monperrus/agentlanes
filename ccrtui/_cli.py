@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 from ccremote import _api, from_file
 
-from . import _accounts, _restart
+from . import _accounts, _lanes, _restart
 from ._app import RemoteSessions
 
 
@@ -54,7 +54,8 @@ def main(argv: list[str] | None = None) -> int:
         accounts = None if a.credentials else (
             lambda known: _accounts.discover(fleet.hosts, fleet.run, fleet.here, known))
         RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes,
-                       restarter=fleet, accounts=accounts).run()
+                       restarter=fleet, accounts=accounts,
+                       lanes=_lanes.lanes(fleet.run, fleet.here)).run()
     return 0
 
 

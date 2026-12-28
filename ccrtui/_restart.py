@@ -180,6 +180,7 @@ class Fleet:
                  state: Path = STATE, run: Run = _run, here: str | None = None) -> None:
         self.cards, self.state, self.run = cards, state, run
         self.here = here or socket.gethostname()
+        self.last_cards: list[dict[str, Any]] = []  # the cards of the last census that ran
         self.hosts: set[str] = set()
         self.unattached: dict[str, _unattached.Unattached] = {}  # live, not on Remote Control
         self.origins: dict[str, Origin] = self._load()
@@ -203,6 +204,7 @@ class Fleet:
     def census(self) -> dict[str, _tmux.Pane]:
         """Run the census: remember hosts and origins, return the panes (`_tmux.census`)."""
         cards = self.cards()
+        self.last_cards = cards
         self.hosts = {h for c in cards if (h := (c.get("x-fleet") or {}).get("host"))}
         self.unattached = _unattached.from_cards(cards)
         found = origins_from_cards(cards)

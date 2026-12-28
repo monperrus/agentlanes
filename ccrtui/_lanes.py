@@ -1,0 +1,331 @@
+"""Native lanes to other harnesses: one per harness, each on what that harness itself speaks.
+
+A lane lists the live sessions of its harness as rows the TUI can show beside the Claude ones,
+reads a session's transcript from the file the harness writes, and delivers a message over the
+harness's own channel. Nothing here is a protocol of ours: the Codex lane reads the rollout file
+and runs `codex queue`, the agentknit lane reads the session journal and talks to the control
+socket. `PROTOCOL.md` is the reference of what is spoken on each.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from ._model import Entry, SessionRow, _clip, tool_summary
+from ._restart import Run, on_host
+from ._tmux import Pane, pane_of
+
+Json = dict[str, Any]
+CODEX_QUEUE_SCHEME = "codex-queue://"
+CODEX_ROLLOUT_MEANS = "codex-rollout"
+JOURNAL_MEANS = "agentknit-journal"
+CONTROL_SCHEME = "agentknit-control://"
+TAIL = 256 * 1024  # bytes of a transcript file read per poll
+LANE_ACTIONS = frozenset({"send"})  # what a lane serves; every other key is Claude-only
+
+
+@dataclass(frozen=True)
+class Target:
+    """One session of another harness, as the census cards give it."""
+
+    id: str  # row id: `codex-<thread uuid>`, `agentknit-<session id>`
+    title: str
+    host: str
+    cwd: str
+    thread: str  # what the harness's channel takes: Codex thread uuid, agentknit session id
+    journal: str = ""  # transcript file on `host`; "" when the card gives none
+    control: str = ""  # agentknit control socket's path on `host`; "" when the session has none
+    pane: Pane | None = None  # its tmux pane, when the card lists one
+    started_at: str = ""
+    model: str = ""
+
+
+def _row(t: Target, kind: str) -> SessionRow:
+    """A lane session as a row: live, never archived, its harness in the summary."""
+    return SessionRow(
+        id=t.id, title=t.title, connected=True, archived=False, worker_status="running",
+        bucket="completed", summary=f"{kind} · {t.cwd}", last_event_at="", context_pct=None,
+        created_at=t.started_at, host=t.host, model=t.model)
+
+
+def _tail(run: Run, host: str, here: str, path: str) -> str:
+    """Last TAIL bytes of *path* on *host*; "" when it is gone. Raises OSError / SubprocessError."""
+    try:
+        return run(on_host(host, shlex.join(["tail", "-c", str(TAIL), path]), here))
+    except subprocess.CalledProcessError as err:
+        if err.returncode == 1 and "No such file" in (err.stderr or ""):
+            return ""
+        raise
+
+
+def _lines(text: str) -> list[str]:
+    """Complete lines of a tailed file: the first may be cut, the last is usually empty."""
+    lines = text.split("\n")
+    if len(lines) > 1 and not lines[0].startswith("{"):  # cut by the tail: not a whole record
+        lines = lines[1:]
+    return [ln for ln in lines if ln]
+
+
+def _texts(content: Any, kinds: tuple[str, ...]) -> str:
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(b.get("text", "") for b in content
+                     if isinstance(b, dict) and b.get("type") in kinds)
+
+
+def _typed(p: Json) -> bool:
+    """Whether a `user` message of a rollout is what the operator typed. Codex also writes its
+    own instructions as messages of that role, marked in `content_item_kinds`
+    (`agents_md.instructions`, `environments.environment_context`); what was typed is
+    `user.text`. A rollout older than the mark has no kinds: its user messages are shown."""
+    meta = p.get("internal_chat_message_metadata_passthrough")
+    kinds = meta.get("content_item_kinds") if isinstance(meta, dict) else None
+    return not kinds or "user.text" in kinds
+
+
+# --- Codex ----------------------------------------------------------------------
+
+def codex_entries(lines: list[str]) -> list[Entry]:
+    """Transcript entries from rollout lines: `response_item` records (`message`,
+    `function_call`, `custom_tool_call` and their outputs) and the `task_complete` event."""
+    out: list[Entry] = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        t = p.get("type")
+        if r.get("type") == "response_item" and t == "message":
+            role = p.get("role")
+            text = _texts(p.get("content"), ("input_text", "output_text"))
+            if role == "user" and text.strip() and _typed(p):
+                out.append(Entry("you", text))
+            elif role == "assistant" and text.strip():
+                out.append(Entry("assistant", text))
+        elif r.get("type") == "response_item" and t in ("function_call", "custom_tool_call"):
+            raw = p.get("arguments") if t == "function_call" else p.get("input")
+            out.append(Entry("tool", _clip(raw if isinstance(raw, str) else json.dumps(raw)),
+                             who=p.get("name") or ""))
+        elif r.get("type") == "response_item" and t in ("function_call_output",
+                                                        "custom_tool_call_output"):
+            raw = p.get("output")
+            text = _texts(raw, ("input_text", "output_text")) if isinstance(raw, list) else str(raw)
+            out.append(Entry("result", _clip(text, 3)))
+        elif r.get("type") == "event_msg" and t == "task_complete":
+            out.append(Entry("turn", ""))
+    return out
+
+
+# Runs on the session's host: the real Codex CLI as `wake.codex_exe` finds it there (beside
+# `agents.py` on every fleet host), then `codex queue`. Looked for on the host, never here: the
+# paths found on the machine the TUI runs on exist on no other one. WAKE_CODEX (a command line)
+# overrides, as it does for `wake`.
+CODEX_QUEUE_SCRIPT = (
+    "import os,shlex,subprocess,sys\n"
+    "exe=shlex.split(os.environ['WAKE_CODEX']) if os.environ.get('WAKE_CODEX') else None\n"
+    "if exe is None:\n"
+    "    sys.path.insert(0,os.path.dirname(os.path.realpath(sys.argv[1])))\n"
+    "    import wake\n"
+    "    exe=wake.codex_exe()\n"
+    "    if exe is None:\n"
+    "        sys.exit('codex not installed')\n"
+    "sys.exit(subprocess.run([*exe,'queue','--thread',sys.argv[2],'--message',sys.argv[3],'--resume'],"
+    "stdin=subprocess.DEVNULL).returncode)\n"
+)
+
+
+def codex_targets(cards: list[Json]) -> dict[str, Target]:
+    """A `codex-<thread>` target for every card with a `codex-queue` interface."""
+    out: dict[str, Target] = {}
+    for c in cards:
+        x = c.get("x-fleet") or {}
+        urls = [i.get("url", "") for i in c.get("supportedInterfaces") or []]
+        q = next((u for u in urls if u.startswith(CODEX_QUEUE_SCHEME)), None)
+        if q is None:
+            continue
+        thread = q.removeprefix(CODEX_QUEUE_SCHEME).rpartition("/")[2]
+        if not thread:
+            continue
+        rollout = next((r.get("address", "") for r in x.get("read") or []
+                        if r.get("means") == CODEX_ROLLOUT_MEANS), "")
+        if not rollout:
+            continue  # a card without its rollout file can be neither read nor told apart
+        out[f"codex-{thread}"] = Target(
+            id=f"codex-{thread}", title=c.get("name") or thread, host=x.get("host") or "",
+            cwd=x.get("cwd") or "", thread=thread, journal=rollout,
+            pane=next((p for u in urls if (p := pane_of(u))), None),
+            started_at=x.get("started_at") or "", model=x.get("model") or "")
+    return out
+
+
+class Lane:
+    """What the TUI asks of one harness's sessions. A lane never runs the census itself:
+    one takes 15 to 45 s over ssh to every host, and the list is drawn on the UI thread,
+    so a lane that ran its own would freeze the TUI on every poll. The app gives the
+    lanes the cards of each census it runs (`feed`); until then, and after a failed
+    census, a lane lists nothing."""
+
+    kind = ""
+
+    def __init__(self, run: Run, here: str) -> None:
+        self.run, self.here = run, here
+        self.targets: dict[str, Target] = {}
+
+    def feed(self, cards: list[Json]) -> None:
+        """The cards of a census: the sessions to list from now on."""
+        self.targets = self._targets(cards)
+
+    def _targets(self, cards: list[Json]) -> dict[str, Target]:
+        raise NotImplementedError
+
+    def rows(self) -> list[SessionRow]:
+        return [_row(t, self.kind) for t in self.targets.values()]
+
+    def read(self, sid: str) -> list[Entry]:
+        t = self.targets.get(sid)
+        if t is None or not t.journal:
+            return []
+        return self._entries(_lines(_tail(self.run, t.host, self.here, t.journal)))
+
+    def _entries(self, lines: list[str]) -> list[Entry]:
+        raise NotImplementedError
+
+    def send(self, sid: str, text: str) -> str:
+        raise NotImplementedError
+
+
+class CodexLane(Lane):
+    """Codex sessions: the rollout file to read, `codex queue` to send."""
+
+    kind = "codex"
+
+    def _targets(self, cards: list[Json]) -> dict[str, Target]:
+        return codex_targets(cards)
+
+    def _entries(self, lines: list[str]) -> list[Entry]:
+        return codex_entries(lines)
+
+    def send(self, sid: str, text: str) -> str:
+        t = self.targets.get(sid)
+        if t is None:
+            raise LookupError(f"{sid} is not a Codex session of the last census")
+        self.run(on_host(t.host, shlex.join(
+            ["python3", "-c", CODEX_QUEUE_SCRIPT, str(Path.home() / "bin" / "agents.py"),
+             t.thread, text]), self.here))
+        return "queued"
+
+
+# --- agentknit -------------------------------------------------------------------
+
+def agentknit_entries(lines: list[str]) -> list[Entry]:
+    """Transcript entries from journal lines: `turn_start`, `message`, `tool_start`,
+    `tool_end`, `turn_end`."""
+    out: list[Entry] = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        t = r.get("type")
+        if t == "turn_start":
+            out.append(Entry("you", r.get("task") or ""))
+        elif t == "message" and isinstance(r.get("msg"), dict):
+            m = r["msg"]
+            # the text is a plain string in a live journal, a list of blocks in a request's shape
+            raw = m.get("content")
+            text = raw if isinstance(raw, str) else _texts(raw, ("text",))
+            if m.get("role") == "assistant" and text.strip():
+                out.append(Entry("assistant", text))
+        elif t == "tool_start":
+            args = r.get("args")
+            out.append(Entry("tool", _clip(tool_summary(args) if isinstance(args, dict)
+                                           else str(args)), who=r.get("name") or ""))
+        elif t == "tool_end":
+            out.append(Entry("result", _clip(str(r.get("result") or ""), 3)))
+        elif t == "turn_end":
+            out.append(Entry("turn", ""))
+    return out
+
+
+def agentknit_targets(cards: list[Json]) -> dict[str, Target]:
+    """An `agentknit-<sid>` target for every card with an `agentknit-control` interface."""
+    out: dict[str, Target] = {}
+    for c in cards:
+        x = c.get("x-fleet") or {}
+        urls = [i.get("url", "") for i in c.get("supportedInterfaces") or []
+                if isinstance(i, dict)]
+        ctl = next((u for u in urls if u.startswith(CONTROL_SCHEME)), None)
+        if ctl is None:
+            continue
+        # `agentknit-control://host/user/<socket path>`: the URL's path is `/user/<socket path>`
+        # (the socket's path starts with `/`, so the two stand back to back), and the socket's
+        # last segment names the session (`<sid>_control.sock`, or `control.sock` in a session
+        # dir: then the card's own `session` says which)
+        user, _, path = unquote(urlsplit(ctl).path).lstrip("/").partition("/")
+        control = path if user and path.startswith("/") else ""
+        sid = (x.get("session") or path.rpartition("/")[2].removesuffix("_control.sock"))
+        reads = [r for r in x.get("read") or [] if isinstance(r, dict)]
+        journal = next((r.get("address", "") for r in reads
+                        if r.get("means") == JOURNAL_MEANS), "")
+        if not control or not sid:
+            continue
+        out[f"agentknit-{sid}"] = Target(
+            id=f"agentknit-{sid}", title=c.get("name") or sid, host=x.get("host") or "",
+            cwd=x.get("cwd") or "", thread=sid, journal=journal, control=control,
+            pane=next((p for u in urls if (p := pane_of(u))), None),
+            started_at=x.get("started_at") or "", model=x.get("model") or "")
+    return out
+
+
+# One request line to a control socket, its reply line back. Runs on the session's host.
+CONTROL_SCRIPT = (
+    "import json,socket,sys\n"
+    "s=socket.socket(socket.AF_UNIX)\n"
+    "s.settimeout(10)\n"
+    "s.connect(sys.argv[1])\n"
+    "s.sendall((json.dumps(json.loads(sys.argv[2]))+'\\n').encode())\n"
+    "print(s.makefile('rb').readline().decode())\n"
+)
+
+
+def control_request(run: Run, host: str, here: str, path: str, request: Json) -> Json:
+    """One *request* to the control socket at *path* on *host*; its reply as a dict."""
+    argv = ["python3", "-c", CONTROL_SCRIPT, path, json.dumps(request)]
+    reply: Json = json.loads(run(on_host(host, shlex.join(argv), here)))
+    return reply
+
+
+class AgentknitLane(Lane):
+    """agentknit sessions: the journal to read, the control socket to send."""
+
+    kind = "agentknit"
+
+    def _targets(self, cards: list[Json]) -> dict[str, Target]:
+        return agentknit_targets(cards)
+
+    def _entries(self, lines: list[str]) -> list[Entry]:
+        return agentknit_entries(lines)
+
+    def send(self, sid: str, text: str) -> str:
+        t = self.targets.get(sid)
+        if t is None:
+            raise LookupError(f"{sid} is not an agentknit session of the last census")
+        if not t.control:
+            raise LookupError(f"{sid} has no control socket")
+        reply = control_request(self.run, t.host, self.here, t.control,
+                                {"cmd": "send", "message": text})
+        if reply.get("ok") is not True:
+            raise OSError(f"control socket: {reply.get('error') or reply}")
+        return "queued"
+
+
+def lanes(run: Run, here: str) -> list[Lane]:
+    """Both lanes, each fed with the cards of each census the app runs."""
+    return [CodexLane(run, here), AgentknitLane(run, here)]
