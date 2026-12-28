@@ -1,0 +1,126 @@
+"""A host reached only through agent-bridge: a stand-in for `agent-bridge.py request`, no ssh."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ccremote import Credentials
+from ccremote.testing import OAUTH, TRUSTED, FakeServer
+
+from ccrtui import RemoteSessions, _bridge, _tmux
+from ccrtui._app import MessageBox
+from ccrtui._restart import Fleet, on_host, why
+from ccrtui._unattached import View, from_cards, look
+
+from .test_app import log_text, until
+
+HERE = socket.gethostname().split(".")[0]
+TOOL = """
+import json, sys
+from pathlib import Path
+d = Path(sys.argv[0]).parent
+op = json.load(sys.stdin)
+with open(d / "asked", "a") as f:
+    f.write(json.dumps({"host": sys.argv[2], **op}) + "\\n")
+said = json.loads((d / ("typed" if "text" in op else "seen")).read_text())
+if "exit" in said:
+    print("agent-bridge request: " + said["why"], file=sys.stderr)
+    sys.exit(said["exit"])
+print(json.dumps(said))
+"""
+VIEW = {"alive": True, "screen": "❯ hello", "dialog": "", "status": "idle", "bridge": "", "updated": 0}
+CARD = {"name": "far", "supportedInterfaces": [{"url": "tmux://ash/v:0.0?pane=%2594&socket=%2Fs"}],
+        "x-fleet": {"harness": "claude", "host": "ash", "pid": 42, "session": "f5186",
+                    "started_at": "2026-12-28T06:00:00+0100"}}
+TARGET = {"host": "ash", "pid": 42, "session": "f5186", "pane": "%94", "socket": "/s"}
+
+
+class Bridge:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.say("seen", VIEW)
+        self.say("typed", {"typed": True, "closed": ""})
+
+    def say(self, name: str, said: dict[str, Any]) -> None:
+        (self.tmp / name).write_text(json.dumps(said))
+
+    @property
+    def asked(self) -> list[dict[str, Any]]:
+        f = self.tmp / "asked"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+@pytest.fixture
+def bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bridge:
+    (tmp_path / "tool.py").write_text(TOOL)
+    monkeypatch.setattr(_bridge, "REQUEST", [sys.executable, str(tmp_path / "tool.py"), "request"])
+    _bridge.FLEET.write_text(json.dumps({"agent_bridge": {"rendezvous": HERE, "hosts": ["ash"]}}))
+    return Bridge(tmp_path)
+
+
+def fleet_of(tmp: Path) -> Fleet:
+    def run(argv: list[str]) -> str:
+        raise AssertionError(f"ran {argv}")
+    return Fleet(cards=lambda: [CARD], state=tmp / "o.json", run=run, here=HERE)
+
+
+def test_only_the_bridges_hosts_seen_from_its_near_end(bridge: Bridge) -> None:
+    assert _bridge.bridged("ash", HERE) and _bridge.bridged("ash", HERE + ".example.org")
+    assert not _bridge.bridged("willow", HERE) and not _bridge.bridged("ash", "willow")
+    _bridge.FLEET.unlink()
+    assert not _bridge.bridged("ash", HERE)
+
+
+def test_look_key_and_text_go_through_the_bridge(bridge: Bridge, tmp_path: Path) -> None:
+    u, fleet = from_cards([CARD])["pane-ash-42"], fleet_of(tmp_path)
+    assert look(fleet, u) == View(**VIEW)  # type: ignore[arg-type]
+    bridge.say("seen", {**VIEW, "pressed": False})
+    assert look(fleet, u, View(True, dialog="1. Yes"), "1").pressed is False
+    bridge.say("typed", {"typed": True, "closed": "Cost $1"})
+    assert _tmux.type_into(u.pane, "/cost") == "Cost $1"
+    assert bridge.asked == [
+        {**TARGET, "op": "look"},
+        {**TARGET, "op": "type", "key": "1", "dialog": hashlib.sha1(b"1. Yes").hexdigest()},
+        {**TARGET, "op": "type", "text": "/cost"}]
+
+
+def test_an_unreadable_answer_is_not_a_refusal(bridge: Bridge) -> None:
+    (bridge.tmp / "typed").write_text("[1]")
+    with pytest.raises(_bridge.NoAnswer):
+        _bridge.request("ash", {"op": "type", "text": "x"})
+
+
+def test_nothing_else_is_tried_on_such_a_host(bridge: Bridge) -> None:
+    argv = on_host("ash", "touch /tmp/x", HERE)
+    assert argv[0] == "sh" and "touch" not in argv[-1]
+    from ccrtui._restart import _run
+    with pytest.raises(Exception, match="255") as err:
+        _run(argv)
+    assert why(err.value) == f"ash is not reachable from {HERE}, only its panes are"
+    assert on_host("willow", "true", HERE)[0] == "ssh"
+
+
+@pytest.mark.parametrize(("code", "told", "said"), [
+    (1, "ash is not connected", "❌ not sent: tmux ash %94: ash is not connected"),
+    (3, "no answer from ash", "❔ not known if sent: no answer from ash. It may have")])
+async def test_the_screen_shows_and_a_failed_send_gives_the_text_back(
+        bridge: Bridge, tmp_path: Path, code: int, told: str, said: str) -> None:
+    fleet = fleet_of(tmp_path)
+    app = RemoteSessions(FakeServer().client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         panes=fleet.census, restarter=fleet)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await until(pilot, lambda: app.current == "pane-ash-42" and "❯ hello" in log_text(app))
+        bridge.say("typed", {"exit": code, "why": told})
+        await pilot.press("m", *"hi", "enter")
+        await until(pilot, lambda: any(n.message.startswith(said) for n in app._notifications))
+        assert app.query_one("#msg", MessageBox).text == "hi"
+        bridge.say("typed", {"typed": True, "closed": ""})
+        await pilot.press("enter")
+        await until(pilot, lambda: app.query_one("#msg", MessageBox).text == "")
+        await until(pilot, lambda: [a.get("text") for a in bridge.asked if "text" in a] == ["hi", "hi"])

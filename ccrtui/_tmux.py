@@ -14,12 +14,12 @@ import json
 import shlex
 import socket
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import _ssh
+from . import _bridge, _ssh
 
 AGENTS = [str(Path.home() / "bin" / "agents.py"), "list", "--scope", "operator", "--json"]
 RC_SCHEME = "claude-remote-control://session_"
@@ -36,6 +36,9 @@ class Pane:
     host: str
     pane: str  # tmux pane id, `%93`
     socket: str = ""  # tmux server socket; "" = the default one
+    # The Claude Code process in it and its local session id: the bridge checks both
+    pid: int = field(default=0, compare=False)
+    session: str = field(default="", compare=False)
 
     def __str__(self) -> str:
         return f"{self.host} {self.pane}"
@@ -53,13 +56,27 @@ def pane_of(url: str) -> Pane | None:
     return Pane(u.hostname, pane, (q.get("socket") or [""])[0])
 
 
+def pane_of_card(card: dict[str, Any]) -> Pane | None:
+    """The pane of a census card, with the process and session that run in it."""
+    urls = [i.get("url", "") for i in card.get("supportedInterfaces") or []]
+    pane = next((p for u in urls if (p := pane_of(u))), None)
+    x = card.get("x-fleet") or {}
+    return pane and replace(pane, pid=int(x.get("pid") or 0), session=str(x.get("session") or ""))
+
+
+def bridge_op(pane: Pane, op: str, **more: Any) -> dict[str, Any]:
+    """An operation on *pane* as `_bridge.request` takes it."""
+    return {"op": op, "pid": pane.pid, "session": pane.session, "pane": pane.pane,
+            "socket": pane.socket, **more}
+
+
 def panes_from_cards(cards: list[dict[str, Any]]) -> dict[str, Pane]:
     """`cse_<id>` → Pane, for every card that has both a Remote Control and a tmux interface."""
     out: dict[str, Pane] = {}
     for c in cards:
         urls = [i.get("url", "") for i in c.get("supportedInterfaces") or []]
         rc = next((u for u in urls if u.startswith(RC_SCHEME)), None)
-        pane = next((p for u in urls if (p := pane_of(u))), None)
+        pane = pane_of_card(c)
         if rc and pane:
             out["cse_" + rc.removeprefix(RC_SCHEME)] = pane
     return out
@@ -117,7 +134,10 @@ def _close_dialog(t: list[str], pane: str) -> str:
 
 def type_into(pane: Pane, text: str) -> str:
     """The screen of the dialog a slash command opened and that was closed, else "".
-    Raises OSError / CalledProcessError / TimeoutExpired when the text did not get there."""
+    Raises OSError / CalledProcessError / TimeoutExpired when the text did not get there,
+    _bridge.NoAnswer when it is not known."""
+    if _bridge.bridged(pane.host, socket.gethostname()):
+        return str(_bridge.request(pane.host, bridge_op(pane, "type", text=text)).get("closed") or "")
     r = subprocess.run(type_argv(pane, text, socket.gethostname()), stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, check=True, timeout=120)
     return r.stdout

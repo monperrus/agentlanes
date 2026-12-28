@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from . import _restart, _tmux
+from . import _bridge, _restart, _tmux
 from ._model import SessionRow
 
 PREFIX = "pane-"  # row id: pane-<host>-<pid>, where a Remote Control session has cse_…
@@ -118,7 +118,7 @@ def from_cards(cards: list[dict[str, Any]]) -> dict[str, Unattached]:
     for c in cards:
         x = c.get("x-fleet") or {}
         urls = [i.get("url", "") for i in c.get("supportedInterfaces") or []]
-        pane = next((p for u in urls if (p := _tmux.pane_of(u))), None)
+        pane = _tmux.pane_of_card(c)
         if x.get("harness") != "claude" or pane is None or not x.get("pid") \
                 or not x.get("session") or any(u.startswith(_tmux.RC_SCHEME) for u in urls):
             continue
@@ -131,9 +131,14 @@ def from_cards(cards: list[dict[str, Any]]) -> dict[str, Unattached]:
 def look(fleet: _restart.Fleet, u: Unattached, seen: View | None = None, key: str = "") -> View:
     """Ask the host for the pane's screen; with *key*, press it first if the pane still
     shows the dialog of *seen*. Raises OSError, SubprocessError or ValueError."""
+    digest = hashlib.sha1((seen.dialog if seen else "").encode()).hexdigest()
+    if _bridge.bridged(u.pane.host, fleet.here):
+        op = _tmux.bridge_op(u.pane, "type", key=key, dialog=digest) if key \
+            else _tmux.bridge_op(u.pane, "look")
+        return View(**_bridge.request(u.pane.host, op))
     args = [str(u.pid), u.session, u.pane.pane, u.pane.socket]
     if key:
-        args += [hashlib.sha1((seen.dialog if seen else "").encode()).hexdigest(), key]
+        args += [digest, key]
     said = json.loads(fleet.run(_restart.on_host(
         u.pane.host, shlex.join(["python3", "-c", LOOK, *args]), fleet.here)))
     return View(**said)

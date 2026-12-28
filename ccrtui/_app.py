@@ -32,7 +32,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _diagnose, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
+from . import _bridge, _diagnose, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
 from ._accounts import Account
 from ._model import (
     MAY_ASK,
@@ -952,6 +952,10 @@ class RemoteSessions(App[None]):
             return
         try:
             dialog = self.typer(pane, text)
+        except _bridge.NoAnswer as err:
+            self._later(self._unsent, sid, text, f"{err}. It may have been typed: look at its "
+                        "transcript or screen before you send it again", "❔ not known if sent")
+            return
         except (OSError, subprocess.SubprocessError) as err:
             self._later(self._unsent, sid, text, f"tmux {pane}: {_restart.why(err)}")
             return
@@ -989,10 +993,10 @@ class RemoteSessions(App[None]):
             sent.remove(text)
             self._show_outbox()
 
-    def _unsent(self, sid: str, text: str, why: str) -> None:
+    def _unsent(self, sid: str, text: str, why: str, what: str = "❌ not sent") -> None:
         """Not sent: say why and give the text back to *sid*'s draft, unless you typed
         anew there."""
-        self.notify(f"❌ not sent: {why}"[:300], severity="error")
+        self.notify(f"{what}: {why}"[:300], severity="error")
         self._drop_sent(sid, text)
         if sid != self.current:
             self.drafts.setdefault(sid, text)

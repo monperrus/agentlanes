@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import _ssh, _tmux, _unattached
+from . import _bridge, _ssh, _tmux, _unattached
 
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) \
     / "ccremote-tui" / "origins.json"
@@ -90,7 +90,14 @@ def find_script(cse: str) -> str:
 
 
 def on_host(host: str, script: str, here: str) -> list[str]:
-    return ["sh", "-c", script] if host == here else [*SSH, _ssh.target(host), script]
+    """The command that runs *script* on *host*. For a host behind the bridge, which has no such
+    operation, one that says so and fails as an ssh that did not get through."""
+    if host == here:
+        return ["sh", "-c", script]
+    if _bridge.bridged(host, here):
+        said = f"{host} is not reachable from {here}, only its panes are"
+        return ["sh", "-c", f"echo {shlex.quote(said)} >&2; exit 255"]
+    return [*SSH, _ssh.target(host), script]
 
 
 def parse_found(host: str, out: str) -> Origin | None:
