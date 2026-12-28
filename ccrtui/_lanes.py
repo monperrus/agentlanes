@@ -230,7 +230,9 @@ def agentknit_entries(lines: list[str]) -> list[Entry]:
             out.append(Entry("you", r.get("task") or ""))
         elif t == "message" and isinstance(r.get("msg"), dict):
             m = r["msg"]
-            text = _texts(m.get("content"), ("text",))
+            # the text is a plain string in a live journal, a list of blocks in a request's shape
+            raw = m.get("content")
+            text = raw if isinstance(raw, str) else _texts(raw, ("text",))
             if m.get("role") == "assistant" and text.strip():
                 out.append(Entry("assistant", text))
         elif t == "tool_start":

@@ -152,6 +152,33 @@ def test_agentknit_entries_shows_the_task_once() -> None:
     assert [(e.kind, e.text) for e in agentknit_entries(lines)] == [("you", "hello")]
 
 
+def test_agentknit_entries_reads_a_live_journal() -> None:
+    """A record as a live session writes it (`392b25c1f6b2`, 2026-12-28): the message text is
+    a plain string, not a list of blocks. The first parser read blocks only, so no real
+    session ever showed its replies."""
+    lines = [json.dumps(r) for r in (
+        {"seq": 1, "ts": "2026-12-28T09:28:14.618+01:00", "type": "turn_start", "task": "say PONG"},
+        {"seq": 2, "type": "message", "msg": {"role": "user", "content": "say PONG\n\n<session_time>x"
+                                                               "</session_time>"}},
+        {"seq": 3, "ts": "2026-12-28T09:28:24.982+01:00", "type": "message",
+         "msg": {"role": "assistant", "content": "PONG", "ts": "2026-12-28T09:28:24+01:00"}},
+        {"seq": 4, "type": "turn_end"},
+    )]
+    assert [(e.kind, e.text) for e in agentknit_entries(lines)] == [
+        ("you", "say PONG"), ("assistant", "PONG"), ("turn", "")]
+
+
+def test_agentknit_entries_shows_a_tool_calling_message_once() -> None:
+    """An assistant message that calls tools carries them as `tool_calls` and no text: the
+    `tool_start` records that follow say the same, so it is not shown."""
+    lines = [json.dumps(r) for r in (
+        {"type": "message", "msg": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "exec_shell", "arguments": "{}"}}]}},
+        {"type": "tool_start", "call_id": "c1", "name": "exec_shell", "args": {"command": "ls"}},
+    )]
+    assert [(e.kind, e.text, e.who) for e in agentknit_entries(lines)] == [("tool", "ls", "exec_shell")]
+
+
 def test_targets_come_from_the_cards() -> None:
     assert codex_targets([CODEX_CARD]) == {f"codex-{THREAD}": _lanes.Target(
         id=f"codex-{THREAD}", title="watch", host="ash", cwd="/home/m/watch", thread=THREAD,
