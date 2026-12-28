@@ -21,6 +21,10 @@ from ccrtui._unattached import View, from_cards, look
 from .test_app import log_text, until
 
 HERE = socket.gethostname().split(".")[0]
+# The host behind the bridge. Never this machine's own name: the bridge's near end (its
+# `rendezvous`) is never among the hosts it bridges, and a test that named this host as the
+# far one would have `on_host` run locally here (it failed on ash, 2026-12-28).
+FAR = "ash" if HERE != "ash" else "cedar"
 TOOL = """
 import json, sys
 from pathlib import Path
@@ -35,10 +39,10 @@ if "exit" in said:
 print(json.dumps(said))
 """
 VIEW = {"alive": True, "screen": "❯ hello", "dialog": "", "status": "idle", "bridge": "", "updated": 0}
-CARD = {"name": "far", "supportedInterfaces": [{"url": "tmux://ash/v:0.0?pane=%2594&socket=%2Fs"}],
-        "x-fleet": {"harness": "claude", "host": "ash", "pid": 42, "session": "f5186",
+CARD = {"name": "far", "supportedInterfaces": [{"url": f"tmux://{FAR}/v:0.0?pane=%2594&socket=%2Fs"}],
+        "x-fleet": {"harness": "claude", "host": FAR, "pid": 42, "session": "f5186",
                     "started_at": "2026-12-28T06:00:00+0100"}}
-TARGET = {"host": "ash", "pid": 42, "session": "f5186", "pane": "%94", "socket": "/s"}
+TARGET = {"host": FAR, "pid": 42, "session": "f5186", "pane": "%94", "socket": "/s"}
 
 
 class Bridge:
@@ -60,7 +64,7 @@ class Bridge:
 def bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bridge:
     (tmp_path / "tool.py").write_text(TOOL)
     monkeypatch.setattr(_bridge, "REQUEST", [sys.executable, str(tmp_path / "tool.py"), "request"])
-    _bridge.FLEET.write_text(json.dumps({"agent_bridge": {"rendezvous": HERE, "hosts": ["ash"]}}))
+    _bridge.FLEET.write_text(json.dumps({"agent_bridge": {"rendezvous": HERE, "hosts": [FAR]}}))
     return Bridge(tmp_path)
 
 
@@ -71,14 +75,14 @@ def fleet_of(tmp: Path) -> Fleet:
 
 
 def test_only_the_bridges_hosts_seen_from_its_near_end(bridge: Bridge) -> None:
-    assert _bridge.bridged("ash", HERE) and _bridge.bridged("ash", HERE + ".example.org")
-    assert not _bridge.bridged("willow", HERE) and not _bridge.bridged("ash", "willow")
+    assert _bridge.bridged(FAR, HERE) and _bridge.bridged(FAR, HERE + ".example.org")
+    assert not _bridge.bridged("willow", HERE) and not _bridge.bridged(FAR, "willow")
     _bridge.FLEET.unlink()
-    assert not _bridge.bridged("ash", HERE)
+    assert not _bridge.bridged(FAR, HERE)
 
 
 def test_look_key_and_text_go_through_the_bridge(bridge: Bridge, tmp_path: Path) -> None:
-    u, fleet = from_cards([CARD])["pane-ash-42"], fleet_of(tmp_path)
+    u, fleet = from_cards([CARD])[f"pane-{FAR}-42"], fleet_of(tmp_path)
     assert look(fleet, u) == View(**VIEW)  # type: ignore[arg-type]
     bridge.say("seen", {**VIEW, "pressed": False})
     assert look(fleet, u, View(True, dialog="1. Yes"), "1").pressed is False
@@ -93,29 +97,29 @@ def test_look_key_and_text_go_through_the_bridge(bridge: Bridge, tmp_path: Path)
 def test_an_unreadable_answer_is_not_a_refusal(bridge: Bridge) -> None:
     (bridge.tmp / "typed").write_text("[1]")
     with pytest.raises(_bridge.NoAnswer):
-        _bridge.request("ash", {"op": "type", "text": "x"})
+        _bridge.request(FAR, {"op": "type", "text": "x"})
 
 
 def test_nothing_else_is_tried_on_such_a_host(bridge: Bridge) -> None:
-    argv = on_host("ash", "touch /tmp/x", HERE)
+    argv = on_host(FAR, "touch /tmp/x", HERE)
     assert argv[0] == "sh" and "touch" not in argv[-1]
     from ccrtui._restart import _run
     with pytest.raises(Exception, match="255") as err:
         _run(argv)
-    assert why(err.value) == f"ash is not reachable from {HERE}, only its panes are"
+    assert why(err.value) == f"{FAR} is not reachable from {HERE}, only its panes are"
     assert on_host("willow", "true", HERE)[0] == "ssh"
 
 
 @pytest.mark.parametrize(("code", "told", "said"), [
-    (1, "ash is not connected", "❌ not sent: tmux ash %94: ash is not connected"),
-    (3, "no answer from ash", "❔ not known if sent: no answer from ash. It may have")])
+    (1, f"{FAR} is not connected", f"❌ not sent: tmux {FAR} %94: {FAR} is not connected"),
+    (3, f"no answer from {FAR}", f"❔ not known if sent: no answer from {FAR}. It may have")])
 async def test_the_screen_shows_and_a_failed_send_gives_the_text_back(
         bridge: Bridge, tmp_path: Path, code: int, told: str, said: str) -> None:
     fleet = fleet_of(tmp_path)
     app = RemoteSessions(FakeServer().client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
                          panes=fleet.census, restarter=fleet)
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
-        await until(pilot, lambda: app.current == "pane-ash-42" and "❯ hello" in log_text(app))
+        await until(pilot, lambda: app.current == f"pane-{FAR}-42" and "❯ hello" in log_text(app))
         bridge.say("typed", {"exit": code, "why": told})
         await pilot.press("m", *"hi", "enter")
         await until(pilot, lambda: any(n.message.startswith(said) for n in app._notifications))
