@@ -51,7 +51,7 @@ def _row(t: Target, kind: str) -> SessionRow:
     return SessionRow(
         id=t.id, title=t.title, connected=True, archived=False, worker_status="running",
         bucket="completed", summary=f"{kind} · {t.cwd}", last_event_at="", context_pct=None,
-        created_at=t.started_at, host=t.host, model=t.model)
+        created_at=t.started_at, host=t.host, model=t.model, harness=kind)
 
 
 def _tail(run: Run, host: str, here: str, path: str) -> str:

@@ -436,11 +436,11 @@ async def test_session_columns_age_and_idle_no_status() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 1 and app.current is not None)
-        assert [str(c.label) for c in table.columns.values()] == ["", "", "title", "age", "idle"]
+        assert [str(c.label) for c in table.columns.values()] == ["", "type", "", "title", "age", "idle"]
         cells = [str(c) for c in table.get_row_at(0)]
-        assert cells[1] == "", "one account: no account label"
-        assert cells[2] == "alpha" and cells[3].endswith("d") and cells[4].endswith("d")
-        assert int(cells[3][:-1]) == int(cells[4][:-1]) + 1  # created a day before last event
+        assert cells[1] == "claude" and cells[2] == "", "one account: no account label"
+        assert cells[3] == "alpha" and cells[4].endswith("d") and cells[5].endswith("d")
+        assert int(cells[4][:-1]) == int(cells[5][:-1]) + 1  # created a day before last event
         assert table.region.width <= 64, "no status column: narrow list"
         info = str(app.query_one("#info", Static).render())
         assert "ctx" not in info and "Q9.9?" in info, "context size: under the message box"
@@ -1005,9 +1005,9 @@ async def test_session_list_is_as_wide_as_its_columns_and_grows_with_a_title() -
 
         assert 0 <= gap() <= 2, "no blank between the idle column and the session pane"
         server.sessions[s].title = "a title that grew on a later poll"
-        await until(pilot, lambda: "grew" in str(table.get_row_at(0)[2]))
+        await until(pilot, lambda: "grew" in str(table.get_row_at(0)[3]))
         await pilot.pause()
-        title = list(table.columns.values())[2]
+        title = list(table.columns.values())[3]
         assert title.content_width >= len("a title that grew on a later poll"), "not clipped"
         assert 0 <= gap() <= 2 and table.max_scroll_x == 0
 
@@ -1043,7 +1043,7 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
     async with app.run_test(size=(140, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 2)
-        rows = {str(table.get_row_at(i)[2]): str(table.get_row_at(i)[1]) for i in range(2)}
+        rows = {str(table.get_row_at(i)[3]): str(table.get_row_at(i)[2]) for i in range(2)}
         assert rows == {"alpha": "alice", "beta": "hazelbra"}
         await until(pilot, lambda: app.current == beta and "from willow" in log_text(app))
         assert "hazelbra on willow:/h/.claude" in str(app.query_one("#info", Static).render())
@@ -1075,7 +1075,7 @@ async def test_the_list_says_account_and_host_the_session_runs_or_last_ran_on(
         table = app.query_one("#sessions", DataTable)
 
         def where() -> dict[str, str]:
-            return {str(table.get_row_at(i)[2]): str(table.get_row_at(i)[1])
+            return {str(table.get_row_at(i)[3]): str(table.get_row_at(i)[2])
                     for i in range(table.row_count)}
         await until(pilot, lambda: where() == {"alpha": "alice",
                                                "beta": "hazelbra@hazelbranch",

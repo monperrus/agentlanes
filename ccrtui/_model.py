@@ -72,6 +72,7 @@ class SessionRow:
     host: str = ""  # host it runs or last ran on, per the census; "" when unknown
     turn_ended_at: str = ""  # ISO time its last turn ended; last_event_at when unknown
     model: str = ""  # `claude-opus-5-6`; "" when unknown
+    harness: str = "claude"  # what runs the session: claude, codex, agentknit
     context_used: int = 0  # tokens
     context_max: int = 0  # tokens; 0 when unknown
 

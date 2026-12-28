@@ -426,6 +426,27 @@ async def test_an_agentknit_session_is_listed_read_and_sent_over_its_lane() -> N
         assert app.outbox == {sid: ["go on"]}
 
 
+async def test_the_list_names_the_harness_of_each_row() -> None:
+    """A column says what runs each session: `claude`, `codex`, `agentknit`. Before it, a Codex
+    or an agentknit session could be told from a Claude one only by the line above the
+    transcript."""
+    from textual.widgets import DataTable
+    server = FakeServer()
+    server.add_session("alpha", connection_status="connected")
+    host = Host({})
+    cx, ak = _lanes.lanes(host, "ash")
+    cx.feed([CODEX_CARD])
+    ak.feed([AK_CARD])
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
+                         lanes=[cx, ak])
+    async with app.run_test(size=(160, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: table.row_count == 3 and app.current is not None)
+        kinds = {str(table.get_row_at(i)[1]): str(table.get_row_at(i)[3]) for i in range(3)}
+        assert kinds == {"claude": "alpha", "codex": "watch", "agentknit": "hud"}
+        assert [str(c.label) for c in table.columns.values()] == ["", "type", "", "title", "age", "idle"]
+
+
 async def test_a_claude_only_key_is_refused_on_a_lane_session() -> None:
     server = FakeServer()
     server.add_session("alpha")

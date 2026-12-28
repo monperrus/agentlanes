@@ -386,7 +386,7 @@ class RemoteSessions(App[None]):
 
     def on_mount(self) -> None:
         t = self.query_one("#sessions", DataTable)
-        t.add_columns("", "", "title", "age", "idle")
+        t.add_columns("", "type", "", "title", "age", "idle")
         self.action_refresh()
         self.refresh_quotas()
         self.set_interval(QUOTA_EVERY, self.refresh_quotas)
@@ -585,7 +585,8 @@ class RemoteSessions(App[None]):
 
     def _cells(self, r: SessionRow) -> tuple[str | Text, ...]:
         # Text: DataTable reads a str as markup
-        return (self._mark(r), Text(r.where), Text(r.title[:40]), age(r.created_at), age(r.last_event_at))
+        return (self._mark(r), Text(r.harness, style="dim"), Text(r.where), Text(r.title[:40]),
+                age(r.created_at), age(r.last_event_at))
 
     def _mark(self, r: SessionRow) -> str:
         return "📦" if r.archived else "⚪" if r.stopped else r.state

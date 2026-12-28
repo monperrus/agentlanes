@@ -46,7 +46,7 @@ only that file's account.
   as ❓, as does a ⏳ one whose summary has an id. A question is an id after "Need from
   you" or, without that label, a line that starts with an id and has a "?", outside
   "Answers". See [Stop hook](#stop-hook) to make agents ask that way.
-  📦 = archived. A disconnected session is not listed (see Disconnected sessions). The third column says whose and where: `hazelbranch@willow` = the account
+  📦 = archived. A disconnected session is not listed (see Disconnected sessions). The second column is the harness that runs it (`claude`, `codex`, `agentknit`). The third column says whose and where: `hazelbranch@willow` = the account
   (its email's local part without any `+tag`, shown with several accounts) and the host the session runs or
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
   Live sessions that are not on Remote Control come first (the census finds them; claude.ai
