@@ -447,7 +447,8 @@ async def test_session_columns_age_and_idle_no_status() -> None:
         assert "ctx 1/4 (25%)" in str(app.query_one("#meter", Static).render())
 
 
-async def test_select_transcript_with_mouse_and_copy() -> None:
+@pytest.mark.parametrize("key", ["ctrl+c", "ctrl+g"])
+async def test_select_transcript_with_mouse_and_copy(key: str) -> None:
     server = FakeServer()
     s = server.add_session("s")
     server.worker_send(s, {"type": "assistant", "message": {"content": [
@@ -468,11 +469,27 @@ async def test_select_transcript_with_mouse_and_copy() -> None:
         await pilot.mouse_up(log, offset=(30, row))
         await pilot.pause()
         assert "copy me please" in (app.screen.get_selected_text() or "")
-        await pilot.press("ctrl+c")
+        await pilot.press(key)
         await pilot.pause()
         assert "copy me please" in app.clipboard  # sent as OSC 52
         assert any("copy me please" in t for t in copied), "and to the desktop clipboard"
         assert any("📋 copied" in str(n.message) for n in app._notifications)
+
+
+async def test_ctrl_g_copies_from_the_message_box_and_says_when_nothing_is_selected() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    app = make(server)
+    app.desktop_clipboard = lambda text: True
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await pilot.press("ctrl+g")
+        await until(pilot, lambda: any("nothing selected" in str(n.message)
+                                       for n in app._notifications))
+        assert app.clipboard == ""
+        await pilot.press("m", *"draft", "shift+home", "ctrl+g")
+        await until(pilot, lambda: app.clipboard == "draft")
+        assert app.query_one("#msg", MessageBox).text == "draft"
 
 
 async def test_copy_drops_the_line_breaks_that_wrapping_inserted() -> None:

@@ -113,7 +113,7 @@ class Asked:
 
 
 class Transcript(RichLog):
-    """RichLog whose text can be selected with the mouse and copied with Ctrl+C.
+    """RichLog whose text can be selected with the mouse and copied with Ctrl+C or Ctrl+G.
     Textual's RichLog renders strips without content offsets and has no
     `get_selection`, so a drag over it selects nothing.
 
@@ -310,6 +310,7 @@ class RemoteSessions(App[None]):
         Binding("shift+tab", "toggle_focus", "List/message", show=False, priority=True),
         Binding("pageup", "page(-1)", "Transcript up", show=False, priority=True),
         Binding("pagedown", "page(1)", "Transcript down", show=False, priority=True),
+        Binding("ctrl+g", "copy", "Copy selection", show=False, priority=True),
     ]
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
@@ -413,6 +414,15 @@ class RemoteSessions(App[None]):
         super().copy_to_clipboard(text)
         desktop = self.desktop_clipboard(text)
         self.notify(f"📋 copied {len(text)} characters" + ("" if desktop else " (OSC 52 only)"))
+
+    def action_copy(self) -> None:
+        """Ctrl+G: copy what is selected in the message box, else on the screen."""
+        box = self.focused
+        text = box.selected_text if isinstance(box, MessageBox) else ""
+        if text := text or self.screen.get_selected_text() or "":
+            self.copy_to_clipboard(text)
+        else:
+            self.notify("nothing selected: drag the mouse over the text first", severity="warning")
 
     def notify(self, message: str, *, title: str = "",
                severity: SeverityLevel = "information", timeout: float | None = None,
