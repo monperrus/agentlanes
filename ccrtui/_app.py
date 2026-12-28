@@ -26,12 +26,13 @@ from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.message import Message
+from textual.notifications import SeverityLevel
 from textual.screen import ModalScreen
 from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _diagnose, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
+from . import _bridge, _diagnose, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
 from ._accounts import Account
 from ._model import (
     MAY_ASK,
@@ -265,7 +266,7 @@ class Prompt(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
-            yield Label(self.question)
+            yield Label(self.question, markup=False)
             yield Input(self.value, id="answer")
 
     @on(Input.Submitted)
@@ -423,8 +424,15 @@ class RemoteSessions(App[None]):
         desktop = self.desktop_clipboard(text)
         self.notify(f"📋 copied {len(text)} characters" + ("" if desktop else " (OSC 52 only)"))
 
+    def notify(self, message: str, *, title: str = "",
+               severity: SeverityLevel = "information", timeout: float | None = None,
+               markup: bool = False) -> None:
+        """Textual's, but the text is shown as is by default: titles, errors and screens come
+        from outside, and a `[` in them read as markup crashes the app or loses text."""
+        super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
+
     def _fail(self, err: Exception) -> None:
-        msg = f"{err.status} {err.reason or ''}" if isinstance(err, ApiError) else str(err)
+        msg = f"{err.status} {err.reason or ''}" if isinstance(err, ApiError) else _restart.why(err)
         self.notify(f"❌ {msg}"[:300], severity="error")
 
     def _creds(self, sid: str) -> Credentials:
@@ -569,8 +577,9 @@ class RemoteSessions(App[None]):
         self.sub_title = f"{len(rows)} {'archived' if self.show_archived else 'live'} sessions"
         self._show_info()
 
-    def _cells(self, r: SessionRow) -> tuple[str, ...]:
-        return (self._mark(r), r.where, r.title[:40], age(r.created_at), age(r.last_event_at))
+    def _cells(self, r: SessionRow) -> tuple[str | Text, ...]:
+        # Text: DataTable reads a str as markup
+        return (self._mark(r), Text(r.where), Text(r.title[:40]), age(r.created_at), age(r.last_event_at))
 
     def _mark(self, r: SessionRow) -> str:
         return "📦" if r.archived else "⚪" if r.stopped else r.state
@@ -766,7 +775,7 @@ class RemoteSessions(App[None]):
                 return
             view = _unattached.look(self.restarter, u)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
-            why = (getattr(err, "stderr", None) or str(err)).strip()
+            why = _restart.why(err)
             if sid == self.current and self.look_errors.get(sid) != why:  # said once
                 self._later(self._fail, RuntimeError(f"{u.pane if u else sid}: {why}"))
             self.look_errors[sid] = why
@@ -803,7 +812,7 @@ class RemoteSessions(App[None]):
         try:
             view = _unattached.look(self.restarter, u, seen, key)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
-            self._later(self._fail, RuntimeError((getattr(err, "stderr", None) or str(err)).strip()))
+            self._later(self._fail, err)
             return
         if view.alive and not view.pressed:
             self._later(self.notify, "❌ nothing pressed: its pane shows something else now")
@@ -928,7 +937,7 @@ class RemoteSessions(App[None]):
             try:  # a dialog may have opened since the last look: its keys would pick options
                 view = _unattached.look(self.restarter, u)
             except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
-                self._later(self._unsent, sid, text, str(err))
+                self._later(self._unsent, sid, text, f"{u.pane}: {_restart.why(err)}")
                 return
             self._later(self._show_view, sid, view)
             if view.dialog or not view.alive:
@@ -943,9 +952,12 @@ class RemoteSessions(App[None]):
             return
         try:
             dialog = self.typer(pane, text)
+        except _bridge.NoAnswer as err:
+            self._later(self._unsent, sid, text, f"{err}. It may have been typed: look at its "
+                        "transcript or screen before you send it again", "❔ not known if sent")
+            return
         except (OSError, subprocess.SubprocessError) as err:
-            detail = getattr(err, "stderr", None) or str(err)
-            self._later(self._unsent, sid, text, f"tmux {pane}: {detail.strip()}")
+            self._later(self._unsent, sid, text, f"tmux {pane}: {_restart.why(err)}")
             return
         if u is not None:
             self._later(self._drop_sent, sid, text)
@@ -981,10 +993,10 @@ class RemoteSessions(App[None]):
             sent.remove(text)
             self._show_outbox()
 
-    def _unsent(self, sid: str, text: str, why: str) -> None:
+    def _unsent(self, sid: str, text: str, why: str, what: str = "❌ not sent") -> None:
         """Not sent: say why and give the text back to *sid*'s draft, unless you typed
         anew there."""
-        self.notify(f"❌ not sent: {why}"[:300], severity="error")
+        self.notify(f"{what}: {why}"[:300], severity="error")
         self._drop_sent(sid, text)
         if sid != self.current:
             self.drafts.setdefault(sid, text)
@@ -1153,7 +1165,7 @@ class RemoteSessions(App[None]):
             name = self.restarter.start(sid, origin, title)
         except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
                 subprocess.SubprocessError) as err:
-            detail = (getattr(err, "stderr", None) or str(err)).strip()
+            detail = _restart.why(err)
             self._later(self._started, sid, False, f"❌ not started on {where}: {detail}")
             return
         self._later(self._started, sid, True,

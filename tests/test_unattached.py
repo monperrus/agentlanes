@@ -17,6 +17,7 @@ from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import Static
 
 from ccrtui import RemoteSessions
+from ccrtui._app import MessageBox
 from ccrtui._restart import Fleet
 from ccrtui._tmux import Pane
 from ccrtui._unattached import Unattached, View, from_cards, look, row
@@ -92,6 +93,17 @@ def test_look_presses_nothing_when_the_dialog_is_another(pane: tuple[Unattached,
     assert not after.pressed and "got" not in after.screen and after.dialog
 
 
+def test_a_session_is_found_by_the_pid_of_its_launcher(pane: tuple[Unattached, Fleet]) -> None:
+    """The census gives the outermost process, Claude Code's record is under its own pid."""
+    u, fleet = pane
+    assert look(fleet, Unattached(**{**u.__dict__, "pid": os.getppid()})).alive
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        assert look(fleet, Unattached(**{**u.__dict__, "pid": child.pid})).gone, "not above it"
+    finally:
+        child.kill()
+
+
 def test_look_at_another_session_says_it_is_gone(pane: tuple[Unattached, Fleet]) -> None:
     u, fleet = pane
     assert look(fleet, Unattached(**{**u.__dict__, "session": "other"})).gone
@@ -157,3 +169,32 @@ async def test_a_message_goes_to_its_pane_and_the_row_leaves_once_attached(tmp_p
         await until(pilot, lambda: typed == [(Pane("willow", "%94", "/tmp/s"), "/remote-control")])
         fleet.view = {"screen": "❯", "bridge": "session_016xA"}
         await until(pilot, lambda: app.rows == [])
+
+
+# the script a failed command quotes holds `[tag=…` look-alikes, as LOOK does
+FAILED = ["ssh", "-o", "BatchMode=yes", "ash", 'base = ["tmux"] + (["-S", socket])']
+
+
+@pytest.mark.parametrize(("err", "why"), [
+    (subprocess.CalledProcessError(255, FAILED, "", "ssh: Could not resolve hostname [/x]\n"),
+     "ssh: Could not resolve hostname [/x]"),
+    (subprocess.CalledProcessError(255, FAILED, "", ""), "exit 255"),
+    (subprocess.TimeoutExpired(FAILED, 120), "timed out after 120 s"),
+])
+async def test_a_host_that_fails_gives_the_message_back_and_says_why(
+        tmp_path: Path, err: Exception, why: str) -> None:
+    server, typed = FakeServer(), []  # type: ignore[var-annotated]
+    fleet = Host(tmp_path, {"screen": "❯"})
+    app = app_of(server, fleet, typed)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await until(pilot, lambda: app.current == "pane-willow-42" and bool(app.views))
+
+        def fail(argv: list[str]) -> str:
+            raise err
+
+        fleet.run = fail
+        await pilot.press("m", *"hello", "enter")
+        await until(pilot, lambda: any(n.message == f"❌ not sent: willow %94: {why}"
+                                       for n in app._notifications))
+        await pilot.pause(0.2)  # the popup is drawn
+        assert app.query_one("#msg", MessageBox).text == "hello" and typed == []

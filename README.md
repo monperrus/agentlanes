@@ -133,6 +133,17 @@ errors, exit 3, still counts: its cards are good). A session with no
 known pane gets nothing: the TUI says so and gives your text back to the box.
 `--send-via api` posts messages on the phone's lane instead.
 
+A host is reached under the name the census gives it when `~/.ssh/config` has that name,
+else through its alias `<host>-<your login>`, else its only `<host>-*` alias, else by DNS:
+the rule of the census itself. This holds for everything the TUI does over ssh.
+
+A host that accepts no ssh from here (ash, seen from cedar) is reached through agent-fleet's
+`agent-bridge`: `~/bin/agent-bridge.py request HOST` shows the pane of a Claude Code session there and types into
+it, with the same result as over ssh. It applies to the `hosts` of `~/bin/fleet.json` `agent_bridge`, when this
+host is its `rendezvous`; the operator of that host first allows it with `agent-bridge.py trust`. Nothing else goes
+through it: starting, ending or diagnosing a session there says `not reachable from HERE, only its panes are`.
+A send whose answer is lost says `❔ not known if sent` and gives your text back: look before you send it again.
+
 A slash command (`/compact`, `/cost`, a skill) runs because it is typed: Claude Code
 shows it in the transcript as typed (`/simplify hello`), not the skill text it expands to;
 it leaves the `⏳` line at once, since a local command (`/cost`, `/context`) never shows as
@@ -215,6 +226,8 @@ ruff check . && mypy ccrtui
 
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
 `ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
+`ccrtui/_bridge.py` asks agent-bridge for the panes of a host without ssh access;
+`ccrtui/_ssh.py` picks the name ssh gets for a fleet host;
 `ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
 `ccrtui/_quota.py` reads and renders the accounts' quotas (formats copied from genmonkit);
 `ccrtui/_restart.py` finds where an archived session ran and starts it there;

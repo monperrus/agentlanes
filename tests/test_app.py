@@ -1156,3 +1156,18 @@ async def test_a_highlight_while_the_app_closes_is_dropped(gone: str) -> None:
         await app.query_one(gone).remove()
         table.move_cursor(row=1)
         await pilot.pause()
+
+
+async def test_text_from_outside_is_shown_as_is_never_as_markup() -> None:
+    server = FakeServer()
+    title = 'fix [/cost] ["-S", x] [b]'
+    s = server.add_session(title)
+    app = make(server)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: app.current == s and table.row_count == 1)
+        app.notify(title)
+        await pilot.pause(0.2)
+        shown = "\n".join("".join(seg.text for seg in strip) for strip in
+                          app.screen._compositor.render_strips())
+        assert shown.count(title) == 3, "in the list, the info line and the popup"

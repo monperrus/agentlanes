@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import _tmux, _unattached
+from . import _bridge, _ssh, _tmux, _unattached
 
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) \
     / "ccremote-tui" / "origins.json"
@@ -90,7 +90,14 @@ def find_script(cse: str) -> str:
 
 
 def on_host(host: str, script: str, here: str) -> list[str]:
-    return ["sh", "-c", script] if host == here else [*SSH, host, script]
+    """The command that runs *script* on *host*. For a host behind the bridge, which has no such
+    operation, one that says so and fails as an ssh that did not get through."""
+    if host == here:
+        return ["sh", "-c", script]
+    if _bridge.bridged(host, here):
+        said = f"{host} is not reachable from {here}, only its panes are"
+        return ["sh", "-c", f"echo {shlex.quote(said)} >&2; exit 255"]
+    return [*SSH, _ssh.target(host), script]
 
 
 def parse_found(host: str, out: str) -> Origin | None:
@@ -147,6 +154,16 @@ def start_script(cse: str, origin: Origin, title: str, name: str) -> str:
             'echo "$where is logged in as account ${acct:-unknown}, not $owner that owns '
             'this session: resumed there, it would belong to that account" >&2; '
             f'exit {WRONG_ACCOUNT}; fi; {tmux}')
+
+
+def why(err: Exception) -> str:
+    """What went wrong, for a person: a failed command's stderr, never the command itself
+    (str(err) quotes all of it, the script sent to the host included)."""
+    if isinstance(err, subprocess.CalledProcessError):
+        return (err.stderr or "").strip() or f"exit {err.returncode}"
+    if isinstance(err, subprocess.TimeoutExpired):
+        return f"timed out after {err.timeout:g} s"
+    return str(err) or type(err).__name__
 
 
 def _run(argv: list[str]) -> str:
