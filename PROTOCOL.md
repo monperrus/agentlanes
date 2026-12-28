@@ -70,7 +70,7 @@ One JSON record per line. Shown:
 
 | Record | Shown as |
 |---|---|
-| `response_item` with `payload.type` `message`, role `user` | 📱 you: the `input_text` parts |
+| `response_item` with `payload.type` `message`, role `user` | 📱 you: the `input_text` parts, when the record is what the operator typed (see below) |
 | `response_item` with `payload.type` `message`, role `assistant` | Claude's text, as Markdown: the `output_text` parts |
 | `response_item` with `payload.type` `function_call` or `custom_tool_call` | 🔧 the tool's name and its arguments (one line) |
 | `response_item` with `payload.type` `function_call_output` or `custom_tool_call_output` | the result (3 lines) |
@@ -78,6 +78,12 @@ One JSON record per line. Shown:
 
 Everything else is skipped: `session_meta`, `turn_context`, `reasoning` (its content is
 encrypted), and messages of the `developer` role.
+
+Codex also writes its own instructions into the rollout as messages of the `user` role
+(`# AGENTS.md instructions`, `<environment_context>`). A record's
+`internal_chat_message_metadata_passthrough.content_item_kinds` says which is which: what the
+operator typed is `user.text`, and a record whose kinds are something else is not shown. A
+rollout older than that mark has no kinds: its user messages are shown.
 
 ### agentknit journal
 
@@ -109,10 +115,12 @@ On the session's host:
 <codex> queue --thread <thread uuid> --message <text> --resume
 ```
 
-`<codex>` is the real Codex CLI, found as `wake.py` finds it: `$WAKE_CODEX` (a command
-line) when set, else `codex.js` of the npm package run with `node`, else `~/.local/bin/codex`,
-else the first `codex` on `PATH`. A wrapper around Codex is not used: it may add flags that
-`queue` does not take.
+`<codex>` is the real Codex CLI, found on the session's host as `wake.py` finds it there
+(`wake.codex_exe`, beside `agents.py` on every fleet host): `$WAKE_CODEX` (a command line)
+when set, else `codex.js` of the npm package run with `node`, else `~/.local/bin/codex`, else
+the first `codex` on `PATH`. A wrapper around Codex is not used: it may add flags that
+`queue` does not take. The CLI is never looked for on the machine the TUI runs on: the paths
+found there exist on no other host.
 
 `--resume` asks the local daemon to resume the thread. When that fails, `codex` warns and
 still exits 0: the message is queued, and runs when the thread is next resumed.
