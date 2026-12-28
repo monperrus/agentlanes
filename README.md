@@ -133,6 +133,10 @@ errors, exit 3, still counts: its cards are good). A session with no
 known pane gets nothing: the TUI says so and gives your text back to the box.
 `--send-via api` posts messages on the phone's lane instead.
 
+A host is reached under the name the census gives it when `~/.ssh/config` has that name,
+else through its alias `<host>-<your login>`, else its only `<host>-*` alias, else by DNS:
+the rule of the census itself. This holds for everything the TUI does over ssh.
+
 A slash command (`/compact`, `/cost`, a skill) runs because it is typed: Claude Code
 shows it in the transcript as typed (`/simplify hello`), not the skill text it expands to;
 it leaves the `⏳` line at once, since a local command (`/cost`, `/context`) never shows as
@@ -215,6 +219,7 @@ ruff check . && mypy ccrtui
 
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
 `ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
+`ccrtui/_ssh.py` picks the name ssh gets for a fleet host;
 `ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
 `ccrtui/_quota.py` reads and renders the accounts' quotas (formats copied from genmonkit);
 `ccrtui/_restart.py` finds where an archived session ran and starts it there;

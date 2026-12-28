@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from . import _ssh
+
 AGENTS = [str(Path.home() / "bin" / "agents.py"), "list", "--scope", "operator", "--json"]
 RC_SCHEME = "claude-remote-control://session_"
 PARTIAL = 3  # agents.py exit status when some cards had errors; the JSON is complete
@@ -98,7 +100,7 @@ def type_argv(pane: Pane, text: str, here: str) -> list[str]:
         script += " && " + _close_dialog(t, pane.pane)
     if pane.host == here:
         return ["sh", "-c", script]
-    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", pane.host, script]
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", _ssh.target(pane.host), script]
 
 
 def _close_dialog(t: list[str], pane: str) -> str:
