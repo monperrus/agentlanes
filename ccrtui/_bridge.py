@@ -1,7 +1,8 @@
-"""Look at and type into the panes of a host that this one cannot ssh into, through agent-fleet's
-agent-bridge: `~/bin/agent-bridge.py request HOST` signs one operation, and that host runs it on the
-pane of the live session it names. Only those two operations exist: everything else the TUI does on a
-host (starting, ending or diagnosing a session, reading its logins) is not possible there.
+"""Look at and type into the panes of a host that this one cannot ssh into, and read its Codex and
+agentknit transcripts, through agent-fleet's agent-bridge: `~/bin/agent-bridge.py request HOST` signs
+one operation, and that host runs it on the live session's pane, or the transcript, it names. Only
+those three operations exist: everything else the TUI does on a host (starting, ending or diagnosing
+a session, reading its logins) is not possible there.
 """
 
 from __future__ import annotations

@@ -13,7 +13,7 @@ import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 
-from ccrtui import RemoteSessions, _bridge, _tmux
+from ccrtui import RemoteSessions, _bridge, _lanes, _tmux
 from ccrtui._app import MessageBox
 from ccrtui._restart import Fleet, on_host, why
 from ccrtui._unattached import View, from_cards, look
@@ -32,7 +32,7 @@ d = Path(sys.argv[0]).parent
 op = json.load(sys.stdin)
 with open(d / "asked", "a") as f:
     f.write(json.dumps({"host": sys.argv[2], **op}) + "\\n")
-said = json.loads((d / ("typed" if "text" in op else "seen")).read_text())
+said = json.loads((d / ("typed" if "text" in op else "read" if op["op"] == "read" else "seen")).read_text())
 if "exit" in said:
     print("agent-bridge request: " + said["why"], file=sys.stderr)
     sys.exit(said["exit"])
@@ -128,3 +128,24 @@ async def test_the_screen_shows_and_a_failed_send_gives_the_text_back(
         await pilot.press("enter")
         await until(pilot, lambda: app.query_one("#msg", MessageBox).text == "")
         await until(pilot, lambda: [a.get("text") for a in bridge.asked if "text" in a] == ["hi", "hi"])
+
+
+def test_a_lane_session_behind_the_bridge_is_read_through_it(bridge: Bridge) -> None:
+    def run(argv: list[str]) -> str:
+        raise AssertionError(f"ran {argv}")
+    lane = _lanes.AgentknitLane(run, HERE)
+    lane.feed([{"name": "far", "supportedInterfaces": [{"url": f"agentknit-control://{FAR}/m//s/3762_control.sock"}],
+                "x-fleet": {"host": FAR, "session": "3762", "read": [
+                    {"means": "agentknit-journal", "address": "/s/3762_journal.jsonl"}]}}])
+    tail = "".join(json.dumps(r) + "\n" for r in (
+        {"type": "message", "msg": {"role": "assistant", "content": "Need from you:\n- Q1.1: go?"}},
+        {"type": "turn_end"}))
+    bridge.say("read", {"at": 1000.25, "tail": tail})
+    seen = _lanes.look([lane], {})
+    assert seen == {"agentknit-3762": _lanes.Seen("1970-01-01T00:16:40.250000+00:00", "requires_action", 1000.25)}
+    assert [e.kind for e in lane.read("agentknit-3762")] == ["assistant", "turn"]
+    for said in ({"at": 1000.25}, {"at": 0}, {"exit": 1, "why": "not connected"}, {"exit": 3, "why": "?"}):
+        bridge.say("read", said)
+        assert _lanes.look([lane], seen) == seen
+    op = {"host": FAR, "op": "read", "harness": "agentknit", "session": "3762"}
+    assert bridge.asked[:3] == [{**op, "since": 0}, {**op, "since": 0}, {**op, "since": 1000.25}]

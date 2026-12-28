@@ -143,7 +143,7 @@ the rule of the census itself. This holds for everything the TUI does over ssh.
 
 A host that accepts no ssh from here (ash, seen from cedar) is reached through agent-fleet's
 `agent-bridge`: `~/bin/agent-bridge.py request HOST` shows the pane of a Claude Code session there and types into
-it, with the same result as over ssh. It applies to the `hosts` of `~/bin/fleet.json` `agent_bridge`, when this
+it, with the same result as over ssh, and reads the transcript of a Codex or agentknit one. It applies to the `hosts` of `~/bin/fleet.json` `agent_bridge`, when this
 host is its `rendezvous`; the operator of that host first allows it with `agent-bridge.py trust`. Nothing else goes
 through it: starting, ending or diagnosing a session there says `not reachable from HERE, only its panes are`.
 A send whose answer is lost says `❔ not known if sent` and gives your text back: look before you send it again.
@@ -255,7 +255,7 @@ ruff check . && mypy ccrtui
 
 `ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
 `ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
-`ccrtui/_bridge.py` asks agent-bridge for the panes of a host without ssh access;
+`ccrtui/_bridge.py` asks agent-bridge for the panes and transcripts of a host without ssh access;
 `ccrtui/_ssh.py` picks the name ssh gets for a fleet host;
 `ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
 `ccrtui/_quota.py` reads and renders the accounts' quotas (formats copied from genmonkit);

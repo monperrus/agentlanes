@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from . import _bridge
 from ._model import Entry, SessionRow, _clip, _instant, asks_you, tool_summary
 from ._restart import Run, on_host
 from ._tmux import Pane, pane_of
@@ -202,7 +203,19 @@ class Lane:
         t = self.targets.get(sid)
         if t is None or not t.journal:
             return []
-        return self._entries(_lines(_tail(self.run, t.host, self.here, t.journal)))
+        if _bridge.bridged(t.host, self.here):
+            return self.entries(str(self.bridge_read(t).get("tail") or ""))
+        return self.entries(_tail(self.run, t.host, self.here, t.journal))
+
+    def bridge_read(self, t: Target, since: float = 0) -> Json:
+        """*t*'s transcript on a host behind the bridge: `at`, when it was last written (epoch s;
+        0 when it is gone), and its `tail` unless that is *since*. Raises OSError."""
+        return _bridge.request(t.host, {"op": "read", "harness": self.kind, "session": t.thread,
+                                        "since": since})
+
+    def entries(self, text: str) -> list[Entry]:
+        """The transcript entries of the end of a file."""
+        return self._entries(_lines(text))
 
     def _entries(self, lines: list[str]) -> list[Entry]:
         raise NotImplementedError
@@ -384,6 +397,7 @@ class Seen:
 
     at: str  # ISO time of its latest activity
     status: str  # as `SessionRow.worker_status`: running, idle, requires_action
+    mtime: float = 0  # the same time as the bridge gave it, to ask only for what is newer
 
 
 def status_of(entries: list[Entry]) -> str:
@@ -399,6 +413,19 @@ def status_of(entries: list[Entry]) -> str:
     return "idle"
 
 
+def _look_far(lane: Lane, t: Target, seen: Seen | None) -> Seen | None:
+    """`look` at one session of a host behind the bridge, which says both things at once."""
+    try:
+        said = lane.bridge_read(t, seen.mtime if seen else 0)
+        mtime = float(said.get("at") or 0)
+    except (OSError, ValueError):
+        return seen
+    if not mtime or "tail" not in said:
+        return seen
+    return Seen(datetime.fromtimestamp(mtime, UTC).isoformat(),
+                status_of(lane.entries(str(said["tail"]))), mtime)
+
+
 def look(lanes: Iterable[Lane], known: Mapping[str, Seen]) -> dict[str, Seen]:
     """What every lane session shows now. A transcript is read only when it was written to since
     *known*; a session that cannot be read now keeps what is known of it."""
@@ -406,10 +433,14 @@ def look(lanes: Iterable[Lane], known: Mapping[str, Seen]) -> dict[str, Seen]:
     if not owner:
         return {}
     lane = next(iter(owner.values()))[0]
-    times = last_activity(lane.run, lane.here, [t for _, t in owner.values()])
+    far = {sid for sid, (_, t) in owner.items() if _bridge.bridged(t.host, lane.here)}
+    times = last_activity(lane.run, lane.here,
+                          [t for sid, (_, t) in owner.items() if sid not in far])
 
     def one(sid: str) -> Seen | None:
         seen, at = known.get(sid), times.get(sid)
+        if sid in far:
+            return _look_far(*owner[sid], seen)
         if at is None or (seen is not None and seen.at == at):
             return seen
         try:
