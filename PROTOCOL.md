@@ -2,7 +2,7 @@
 
 A lane is the way the TUI reaches the sessions of one harness. Claude Code sessions go over
 claude.ai (`ClaudeLane`) or, when they are not on Remote Control, their tmux pane (`PaneLane`);
-this document is about the two other lanes, Codex and agentknit. Each uses what its harness already offers: nothing here is a protocol of
+this document is about the other lanes: Codex and agentknit, then ACP, [at the end](#acp). Each uses what its harness already offers: nothing here is a protocol of
 this project. The code is [`agentlanes/_lanes.py`](agentlanes/_lanes.py); when this document and the
 code disagree, the code is right and this document is wrong.
 
@@ -166,3 +166,27 @@ one. It cannot interrupt a turn.
 - A lane session shows ❓ only for a question with an id (`Q4.1`) in the last message of its
   ended turn. One that waits on a permission prompt in the middle of a turn shows ⚙️.
 - A message that fails to send is given back to the message box, with the reason.
+
+## ACP
+
+ACP is spoken on an agent's stdio, which belongs to the Harness Remote daemon that started it. The
+lane ([`agentlanes/_acp.py`](agentlanes/_acp.py)) uses the daemon's HTTP API, with basic
+authentication. Below `/v1/agents/<agent>`:
+
+| What | Request |
+|---|---|
+| list, every 15 s | `GET /session`, and `GET /permission` for the open prompts |
+| read | `GET /session/status`, then `GET /session/ID/message?limit=50` |
+| send | `POST /session/ID/prompt_async` `{"parts": [{"type": "text", "text": TEXT}]}` |
+| interrupt | `POST /session/ID/abort` |
+| answer | `POST /permission/ID/reply` `{"reply": "once"\|"reject"}` |
+| rename | `PATCH /session/ID` `{"title": TITLE}` |
+
+- `GET /v1/machine` names the agents. Listing the sessions of one that does not run starts it, so
+  only agentknit and Claude Code are asked then; the others are listed while they run.
+- The daemon does not mark the end of a turn: it is before each message of yours, and at the end
+  of the transcript when the session is idle.
+- A message waits for the first census: until then another process may be running the session, and
+  two writers would fork it.
+- The reason typed when refusing a prompt is not sent: the API has no place for it. The model is
+  not shown.

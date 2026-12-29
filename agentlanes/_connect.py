@@ -7,13 +7,19 @@ from collections.abc import Callable, Iterable
 import httpx
 from ccremote import CredentialsSource
 
-from . import _restart, _tmux
+from . import _acp, _restart, _tmux
 from ._accounts import Account
 from ._agents import Agents
 from ._base import Lane
 from ._claude import ClaudeLane
-from ._lanes import lanes
+from ._hosts import Run
+from ._lanes import AgentknitLane, CodexLane
 from ._pane import PaneLane, Typer
+
+
+def lanes(run: Run, here: str, acp: str = _acp.URL) -> list[Lane]:
+    """The lanes besides the two to Claude Code. *acp*: the Harness Remote daemon; "" for none."""
+    return [CodexLane(run, here), AgentknitLane(run, here), *([_acp.AcpLane(acp)] if acp else [])]
 
 
 def connect(http: httpx.Client, creds: CredentialsSource, *, fleet: _restart.Fleet | None = None,
@@ -21,7 +27,7 @@ def connect(http: httpx.Client, creds: CredentialsSource, *, fleet: _restart.Fle
             typer: Typer = _tmux.type_into, platform: str = "web_claude_ai",
             accounts: Callable[[list[Account]], list[Account]] | None = None, history: int = 100,
             others: Iterable[Lane] | None = None) -> Agents:
-    """The two Claude lanes, then *others*: by default those to every other harness, when *fleet*
+    """The two Claude lanes, then *others*: by default those of `lanes`, when *fleet*
     can reach the hosts. Messages to a Remote Control session are typed into its pane when *panes*
     is given (`Fleet.census`), else they go over the API."""
     if others is None:

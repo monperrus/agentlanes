@@ -17,7 +17,7 @@ from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import RichLog
 
-from agentlanes import Sent, _lanes, _tmux
+from agentlanes import Sent, _lanes, _tmux, lanes
 from agentlanes._lanes import (
     AgentknitLane,
     CodexLane,
@@ -364,7 +364,7 @@ def test_control_request_parses_the_reply() -> None:
 
 
 def test_both_lanes_list_from_the_cards_they_are_given() -> None:
-    cx, ak = _lanes.lanes(Host({}), "ash")
+    cx, ak = lanes(Host({}), "ash", acp="")
     assert cx.rows() == ak.rows() == []  # no census yet: nothing is listed
     for lane in (cx, ak):
         lane.feed([CODEX_CARD, AK_CARD])
@@ -443,7 +443,7 @@ async def test_the_list_names_the_harness_of_each_row() -> None:
     server = FakeServer()
     server.add_session("alpha", connection_status="connected")
     host = Host({})
-    cx, ak = _lanes.lanes(host, "ash")
+    cx, ak = lanes(host, "ash", acp="")
     cx.feed([CODEX_CARD])
     ak.feed([AK_CARD])
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
@@ -500,7 +500,7 @@ async def test_a_lane_lists_from_the_census_the_app_ran_not_its_own(tmp_path: Pa
                   here="ash")
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
                          panes=fleet.census, restarter=fleet,
-                         lanes=_lanes.lanes(fleet.run, fleet.here))
+                         lanes=lanes(fleet.run, fleet.here, acp=""))
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: {f"codex-{THREAD}", f"agentknit-{SID}"} <=
                     {r.id for r in app.rows})
@@ -585,7 +585,7 @@ async def test_the_last_census_is_listed_until_this_one_is_done(tmp_path: Path) 
     server.add_session("alpha")
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
                          panes=fleet.census, restarter=fleet,
-                         lanes=_lanes.lanes(fleet.run, fleet.here))
+                         lanes=lanes(fleet.run, fleet.here, acp=""))
     codex, ak = f"codex-{THREAD}", f"agentknit-{SID}"
     async with app.run_test(size=(120, 40)) as pilot:
         try:
@@ -683,7 +683,7 @@ async def test_the_list_is_ordered_by_activity_with_what_needs_you_on_top() -> N
     host = Host({f_old: turn("Done."), f_new: turn("Done."), f_asks: turn(ASKS),
                  ROLLOUT: rollout(event({"type": "task_complete"}))})
     host.times = {f_asks: 100, f_old: 200, ROLLOUT: 300, f_new: 400}
-    cx, agentknit = _lanes.lanes(host, "ash")
+    cx, agentknit = lanes(host, "ash", acp="")
     cx.feed([CODEX_CARD])
     agentknit.feed([old, asks, new])
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,

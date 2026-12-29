@@ -123,7 +123,7 @@ class Agents:
             try:
                 self.census()
             except FAILURES as err:
-                raise NotSent(f"no tmux pane known for this session, and the census failed: "
+                raise NotSent(f"this session needs a new census first, and it failed: "
                               f"{explain(err)}") from err
         try:
             return lane.send(sid, text)

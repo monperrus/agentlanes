@@ -9,8 +9,20 @@ import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 
-from agentlanes import Agents, Fleet, Lane, NotSent, NotTerminated, Pane, Refused, connect
+from agentlanes import (
+    AgentknitLane,
+    Agents,
+    CodexLane,
+    Fleet,
+    Lane,
+    NotSent,
+    NotTerminated,
+    Pane,
+    Refused,
+    connect,
+)
 
+from .test_acp import FakeDaemon
 from .test_lanes import AK_CARD, CODEX_CARD, JOURNAL, ROLLOUT, Host, item, rollout
 
 PANE_CARD = {
@@ -46,31 +58,37 @@ def fleet_of(server: FakeServer, tmp_path: Path) -> tuple[Agents, dict[str, str]
     def typer(pane: Pane, text: str) -> None:
         typed.append(text)
     agents = connect(server.client(), lambda: Credentials(OAUTH, TRUSTED), fleet=fleet,
-                     panes=fleet.census, typer=typer)
+                     panes=fleet.census, typer=typer,
+                     others=[CodexLane(host, "ash"), AgentknitLane(host, "ash"),
+                             FakeDaemon().lane()])
     agents.census()
+    agents.refresh_activity()
     assert agents.refresh() == []
     return agents, {r.title: r.id for r in agents.rows()}, typed
 
 
-@pytest.mark.parametrize("title", ["alpha", "stuck", "watch", "hud"])
+@pytest.mark.parametrize("title", ["alpha", "stuck", "watch", "hud", "pilot"])
 def test_what_every_lane_does(tmp_path: Path, title: str) -> None:
     """List, read, read again, send, and refuse what is not in `can`: the same calls on each."""
     agents, ids, _ = fleet_of(FakeServer(), tmp_path)
-    assert set(ids) == {"alpha", "stuck", "watch", "hud"}
+    assert set(ids) == {"alpha", "stuck", "watch", "hud", "pilot"}
     sid = ids[title]
     lane = agents.lane_of(sid)
     assert lane is not None and [x for x in agents.lanes if x.has(sid)] == [lane], "one lane each"
     row = next(r for r in lane.rows() if r.id == sid)
-    assert row.harness == lane.kind and lane.rows(archived=True) == []
+    assert row.harness == ("agentknit" if lane.kind == "acp" else lane.kind) and lane.rows(archived=True) == []
     reading = agents.read(sid)
-    shown = reading.view.screen if reading.view else reading.entries[-1].text
+    shown = (reading.view.screen if reading.view
+             else [e.text for e in reading.entries if e.kind != "turn"][-1])
     assert shown == "earlier"
     assert agents.read(sid, reading) == reading, "nothing new"
     agents.send(sid, "hello")
     assert lane.can <= OPERATIONS
     for op in OPERATIONS:
-        assert bool(agents.refusal(sid, op)) == (op not in lane.can)
-    if "rename" not in lane.can:
+        # one lane, several harnesses: agentknit has no rename, whatever `can` says
+        assert bool(agents.refusal(sid, op)) == (
+            op not in lane.can or (title, op) == ("pilot", "rename"))
+    if agents.refusal(sid, "rename"):
         with pytest.raises(Refused, match="."):
             agents.rename(sid, "x")
 
@@ -79,7 +97,7 @@ def test_each_lane_has_its_own_name(tmp_path: Path) -> None:
     agents, ids, _ = fleet_of(FakeServer(), tmp_path)
     assert {title: agents.lane_name(sid) for title, sid in ids.items()} == {
         "alpha": "claude remote control", "stuck": "claude tmux pane",
-        "watch": "codex", "hud": "agentknit"}
+        "watch": "codex", "hud": "agentknit", "pilot": "acp"}
     assert agents.lane_name("gone") == ""
 
 

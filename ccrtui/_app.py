@@ -30,7 +30,6 @@ from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
 from agentlanes import (
-    API_FAILURES,
     FAILURES,
     Account,
     CredentialsSource,
@@ -907,7 +906,7 @@ class RemoteSessions(App[None]):
     def _send_answer(self, sid: str, perm: Permission, response: dict[str, Any]) -> None:
         try:
             self.agents.answer(sid, perm, response)
-        except API_FAILURES as err:
+        except FAILURES as err:
             self._later(self._fail, err)
             return
         self._later(self._poll_soon, sid)
@@ -941,7 +940,7 @@ class RemoteSessions(App[None]):
         except NotTerminated as err:
             self._later(self._not_archived, r.title, str(err))
             return
-        except API_FAILURES as err:
+        except FAILURES as err:
             self._later(self._fail, err)
             return
         self._later(self.notify, done)
@@ -966,7 +965,7 @@ class RemoteSessions(App[None]):
     def _rename(self, sid: str, title: str) -> None:
         try:
             self.agents.rename(sid, title)
-        except API_FAILURES as err:
+        except FAILURES as err:
             self._later(self._fail, err)
             return
         self._later(self.action_refresh)

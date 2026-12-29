@@ -78,7 +78,7 @@ only that file's account.
   transcript is read again 0, 1, 2, 4 and 8 s after a send.
 - Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control` =
   the host it runs or last ran on, model, context size, and the lane it is reached over:
-  `claude remote control`, `claude tmux pane`, `codex` or `agentknit`.
+  `claude remote control`, `claude tmux pane`, `codex`, `agentknit` or `acp`.
 
 ## Keys
 
@@ -239,7 +239,7 @@ sent on each lane is in [PROTOCOL.md](PROTOCOL.md).
   session's control socket, which a session has only when it was started with
   `--control-socket`. A session without one is not listed.
 
-On these sessions the transcript is the last 256 KiB of the file, shown whole, and only
+On the sessions of these two lanes the transcript is the last 256 KiB of the file, shown whole, and only
 `m` (type a message) and `Enter` (send) act. The other keys are refused with a message:
 interrupt, rename, archive, start again, open on claude.ai, and the answers to permission
 prompts and questions. A message that cannot be sent is given back to the message box, with
@@ -248,6 +248,20 @@ the reason. A session leaves the list when the census no longer lists it.
 A census takes about 30 s. Until the first one is done, the list shows the Codex and agentknit
 sessions of the last census of an earlier start (`~/.local/state/ccremote-tui/census.json`),
 marked 💤: one of them may have ended since, so nothing can be sent to them yet.
+
+### ACP agents, through Harness Remote
+
+The agents that a [Harness Remote](https://github.com/giuliastro/harness-remote) daemon runs are
+listed too (`🔌 acp`): by default those of https://harness.example.org, `--acp URL` for another
+daemon, `--acp ""` for none. Its password is read from the keyring (service
+`harness-remote-willow`, user `harness`), where `remote-agent login` puts it. `i` interrupts,
+`y` and `n` answer permission prompts, `e` renames (not agentknit).
+
+The daemon knows every session its agents have on disk. Listed are those at work or waiting for
+you, and those used in the last 24 h, unless another lane serves them: a Claude session on Remote
+Control keeps its one row there. Highlighting a Claude session of this lane makes the daemon load
+it, which starts a Claude Code process on its host; when that process connects to Remote Control,
+the next census moves the session to that lane.
 
 ## Development
 
@@ -284,17 +298,18 @@ Every session is reached over a `Lane` (`_base.py`), and `Agents` knows no lane 
 | `PaneLane` | Claude Code not on Remote Control, in its tmux pane | interrupt, answer prompts |
 | `CodexLane` | Codex | |
 | `AgentknitLane` | agentknit | |
+| `AcpLane` | The agents of a [Harness Remote](https://github.com/giuliastro/harness-remote) daemon: agentknit, Claude Code… | interrupt, answer prompts, rename (not agentknit) |
 
 To add one: subclass `FileLane` (`_lanes.py`) when the census lists the sessions and each writes its
 transcript to a file: `_targets`, `_entries` and `send`. Else subclass `Lane`: `has`, `rows`,
 `feed`, `read` and `send`. Name in `can` the other operations it overrides; set `name` if its
 harness has another lane. Then add it in
-`lanes()`, or in `_connect.py`, and to the cases of `tests/test_agents.py`. The TUI does not change.
+`lanes()` or `connect()` (`_connect.py`) and to the cases of `tests/test_agents.py`. The TUI does not change.
 
 In `agentlanes`: `_connect.py` makes an `Agents` (`_agents.py`), the entry point, over every lane;
 `_base.py` says what a lane is; `_claude.py` and `_pane.py` are the two lanes to Claude Code;
 `_model.py` turns API JSON into rows and transcript entries (pure);
-`_lanes.py` has the lanes to Codex and agentknit;
+`_lanes.py` has the lanes to Codex and agentknit, `_acp.py` the one to Harness Remote;
 `_tmux.py` maps sessions to tmux panes and types into them;
 `_unattached.py` finds the Claude sessions not on Remote Control, and runs the look at a pane;
 `_hosts.py` runs a command on a fleet host, `_ssh.py` picks the name ssh gets for it;

@@ -71,7 +71,7 @@ class Refused(Exception):
 
 
 class Lane:
-    kind = ""  # the harness, as `SessionRow.harness`
+    kind = ""  # the harness, as `SessionRow.harness`; or what several are reached over
     name = ""  # which lane, for people; `kind` when empty, as for a harness with one lane
     # interrupt, answer (permission prompts), press (a key in its pane), rename, archive (and
     # restore), start (an archived session again), open (its web page)

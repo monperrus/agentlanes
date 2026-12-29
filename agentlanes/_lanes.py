@@ -369,11 +369,6 @@ class AgentknitLane(FileLane):
         return Sent()
 
 
-def lanes(run: Run, here: str) -> list[Lane]:
-    """The lanes to the harnesses other than Claude Code."""
-    return [CodexLane(run, here), AgentknitLane(run, here)]
-
-
 # --- latest activity ---------------------------------------------------------------
 
 def last_activity(run: Run, here: str, targets: Iterable[Target]) -> dict[str, str]:

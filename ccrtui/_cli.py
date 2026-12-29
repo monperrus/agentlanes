@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from agentlanes import HUMAN_PLATFORMS, Fleet, discover, from_file, lanes
+from agentlanes import ACP_URL, HUMAN_PLATFORMS, Fleet, discover, from_file, lanes
 
 from ._app import RemoteSessions
 
@@ -37,6 +37,9 @@ def parser() -> argparse.ArgumentParser:
                    help="tmux (default): type your messages into the tmux pane running the "
                         "session, found by the fleet census (~/bin/agents.py), over ssh; "
                         "api: post them on the phone's lane")
+    p.add_argument("--acp", default=ACP_URL, metavar="URL",
+                   help="Harness Remote daemon whose ACP agents are listed too, its password in "
+                        "the keyring (remote-agent login); empty for none (default %(default)s)")
     return p
 
 
@@ -55,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda known: discover(fleet.hosts, fleet.run, fleet.here, known))
         RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes,
                        restarter=fleet, accounts=accounts,
-                       lanes=lanes(fleet.run, fleet.here)).run()
+                       lanes=lanes(fleet.run, fleet.here, a.acp)).run()
     return 0
 
 
