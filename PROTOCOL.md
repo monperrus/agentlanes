@@ -23,7 +23,7 @@ no longer lists it.
 
 Every 15 s and after each census, one `stat` per host gives when each transcript file was last
 written: that is the session's latest activity, which places it in the list and fills its
-`idle` column. A transcript written to since the last look is read again: ⚙️ while its turn
+`idle` time. A transcript written to since the last look is read again: ⚙️ while its turn
 runs, ❓ when the turn ended with a question that has an id, else ✅. A session whose host does
 not answer keeps what was last seen of it; one never seen is placed by its start and shows ⚙️.
 

@@ -381,7 +381,8 @@ class RemoteSessions(App[None]):
     def compose(self) -> ComposeResult:
         with Horizontal():
             with Vertical(id="left"):
-                yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True)
+                yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True,
+                                header_height=2)
                 yield Static(id="quota")
             with Vertical(id="right"):
                 yield Static(id="info")
@@ -397,7 +398,7 @@ class RemoteSessions(App[None]):
 
     def on_mount(self) -> None:
         t = self.query_one("#sessions", DataTable)
-        t.add_columns("", "type", "", "title", "age", "idle")
+        t.add_columns("", "title\ntype · where", "idle\nage")
         if self.restarter is not None and (cards := self.restarter.remembered_cards()):
             for lane in self.lanes:  # until the census is done
                 lane.feed(cards, confirmed=False)
@@ -596,7 +597,7 @@ class RemoteSessions(App[None]):
                     if t.row_count else self.current)
             t.clear()
             for r in rows:
-                t.add_row(*self._cells(r), key=r.id)
+                t.add_row(*self._cells(r), key=r.id, height=2)
             ids = [r.id for r in rows]
             if keep in ids:
                 t.move_cursor(row=ids.index(keep))
@@ -604,9 +605,12 @@ class RemoteSessions(App[None]):
         self._show_info()
 
     def _cells(self, r: SessionRow) -> tuple[str | Text, ...]:
+        """A row's cells, two lines each: a narrow list leaves its width to the transcript."""
         # Text: DataTable reads a str as markup
-        return (self._mark(r), Text(r.harness, style="dim"), Text(r.where), Text(r.title[:40]),
-                age(r.created_at), age(r.last_event_at))
+        what = " · ".join(x for x in (r.harness, r.where) if x)
+        return (self._mark(r),
+                Text.assemble(r.title[:40].replace("\n", " "), "\n", (what[:40], "dim")),
+                Text.assemble(age(r.last_event_at), "\n", (age(r.created_at), "dim")))
 
     def _mark(self, r: SessionRow) -> str:
         return "📦" if r.archived else "⚪" if r.stopped else r.state

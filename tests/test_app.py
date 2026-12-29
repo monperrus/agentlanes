@@ -474,15 +474,34 @@ async def test_session_columns_age_and_idle_no_status() -> None:
     async with app.run_test(size=(120, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 1 and app.current is not None)
-        assert [str(c.label) for c in table.columns.values()] == ["", "type", "", "title", "age", "idle"]
-        cells = [str(c) for c in table.get_row_at(0)]
-        assert cells[1] == "claude" and cells[2] == "", "one account: no account label"
-        assert cells[3] == "alpha" and cells[4].endswith("d") and cells[5].endswith("d")
-        assert int(cells[4][:-1]) == int(cells[5][:-1]) + 1  # created a day before last event
-        assert table.region.width <= 64, "no status column: narrow list"
+        assert [str(c.label) for c in table.columns.values()] == [
+            "", "title\ntype · where", "idle\nage"]
+        _, what, when = (str(c) for c in table.get_row_at(0))
+        assert what == "alpha\nclaude", "one account: no account label"
+        idle, created = when.split("\n")
+        assert idle.endswith("d") and created.endswith("d")
+        assert int(created[:-1]) == int(idle[:-1]) + 1  # created a day before last event
         info = str(app.query_one("#info", Static).render())
         assert "ctx" not in info and "Q9.9?" in info, "context size: under the message box"
         assert "ctx 1/4 (25%)" in str(app.query_one("#meter", Static).render())
+
+
+async def test_a_session_takes_two_lines_and_leaves_the_width_to_the_transcript() -> None:
+    from ccrtui._tmux import Pane
+    server = FakeServer()
+    s = server.add_session("t" * 60, created_at="2020-01-01T00:00:00Z")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        app.panes = {s: Pane("a-host-with-quite-a-long-name-of-its-own", "%1")}
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: "a-host" in str(table.get_row_at(0)[1]))
+        await pilot.pause()
+        lines = ["".join(seg.text for seg in strip)[:table.region.width]
+                 for strip in app.screen._compositor.render_strips()]
+        row = next(i for i, line in enumerate(lines) if "tttt" in line)
+        assert "claude · a-host" in lines[row + 1] and "a-host" not in lines[row]
+        assert table.region.width <= 54, "the longest title and host"
 
 
 async def test_select_transcript_with_mouse_and_copy() -> None:
@@ -1043,9 +1062,9 @@ async def test_session_list_is_as_wide_as_its_columns_and_grows_with_a_title() -
 
         assert 0 <= gap() <= 2, "no blank between the idle column and the session pane"
         server.sessions[s].title = "a title that grew on a later poll"
-        await until(pilot, lambda: "grew" in str(table.get_row_at(0)[3]))
+        await until(pilot, lambda: "grew" in str(table.get_row_at(0)[1]))
         await pilot.pause()
-        title = list(table.columns.values())[3]
+        title = list(table.columns.values())[1]
         assert title.content_width >= len("a title that grew on a later poll"), "not clipped"
         assert 0 <= gap() <= 2 and table.max_scroll_x == 0
 
@@ -1081,8 +1100,8 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
     async with app.run_test(size=(140, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 2)
-        rows = {str(table.get_row_at(i)[3]): str(table.get_row_at(i)[2]) for i in range(2)}
-        assert rows == {"alpha": "alice", "beta": "hazelbra"}
+        assert {str(table.get_row_at(i)[1]) for i in range(2)} == {
+            "alpha\nclaude · alice", "beta\nclaude · hazelbra"}
         await until(pilot, lambda: app.current == beta and "from willow" in log_text(app))
         assert "hazelbra on willow:/h/.claude" in str(app.query_one("#info", Static).render())
 
@@ -1112,12 +1131,11 @@ async def test_the_list_says_account_and_host_the_session_runs_or_last_ran_on(
     async with app.run_test(size=(140, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
 
-        def where() -> dict[str, str]:
-            return {str(table.get_row_at(i)[3]): str(table.get_row_at(i)[2])
-                    for i in range(table.row_count)}
-        await until(pilot, lambda: where() == {"alpha": "alice",
-                                               "beta": "hazelbra@hazelbranch",
-                                               "gamma": "hazelbra@cedar"})
+        def shown() -> set[str]:
+            return {str(table.get_row_at(i)[1]) for i in range(table.row_count)}
+        await until(pilot, lambda: shown() == {"alpha\nclaude · alice",
+                                               "beta\nclaude · hazelbra@hazelbranch",
+                                               "gamma\nclaude · hazelbra@cedar"})
 
 
 async def test_a_refused_start_names_accounts_by_label_and_is_archived_again(
