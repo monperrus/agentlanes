@@ -1,19 +1,44 @@
 # ccremote-tui
 
-Terminal UI over your Claude Code **Remote Control** sessions (the ones you see in
-the Claude app / claude.ai/code): list them, read their transcripts live, send
-messages, interrupt, rename, archive. Built on
-[`ccremote`](../claude-remote-control) (unofficial, reverse-engineered API). The Codex and
-agentknit sessions of the fleet are listed beside them, each reached over its own harness's
-channel (see [Other harnesses](#other-harnesses)).
+Terminal UI over the coding agents that already run on your machines, whoever started them: one list, those that need you on top,
+and the same keys to read, answer, message and interrupt them. It starts no server and owns no agent: quit it, and they all go on.
+
+It finds Claude Code sessions, on **Remote Control** (the ones you see in the Claude app /
+claude.ai/code) or only in a tmux pane, Codex and agentknit sessions, and the agents of a Harness
+Remote daemon. Each is reached over a [lane](#lanes). Built on [`ccremote`](../claude-remote-control)
+(unofficial, reverse-engineered API of claude.ai).
 
 ```
-uv venv && uv pip install -e '.[dev]'     # pulls ../claude-remote-control editable
-ccremote-tui [--interval 5] [--history 100] [--credentials PATH] [--send-via tmux|api]
+uv tool install .                         # ../claude-remote-control has to be there
+uv tool upgrade ccremote-tui --reinstall-package ccremote-tui     # after a change here: it is a copy
+ccremote-tui [--interval 5] [--history 100] [--credentials PATH] [--platform NAME]
+             [--send-via tmux|api] [--acp URL]
 ```
 
 Needs the claude.ai logins of Claude Code (`.credentials.json`, with its trusted-device
-token: transcripts, interrupts, answers and archiving require it); see Accounts.
+token: transcripts, interrupts, answers and archiving require it), see [Accounts](#accounts), and
+the fleet census, `~/bin/agents.py`, to send messages and to list what is not on Remote Control. The ACP agents need a
+password in the keyring, see [there](#acp-agents-through-harness-remote).
+
+## Lanes
+
+A lane is one way to reach sessions. The line under the message box names the lane of the
+highlighted one (`🔌`). A key that a lane does not serve is refused with the reason.
+
+| Lane | Read | Send, on this host | Send, on another host | `i` | `y` `n` | `e` | `x` `s` `o` |
+|---|---|---|---|---|---|---|---|
+| `claude remote control` | transcript | tmux pane (1) | tmux pane over ssh (1) (2) | ✅ | ✅ | ✅ | ✅ |
+| `claude tmux pane` | the pane's screen | tmux pane | tmux pane over ssh (2) | ✅ | ✅ keys in the pane | – | – |
+| `codex` | transcript | `codex queue` | the same over ssh (3) | – | – | – | – |
+| `agentknit` | transcript | control socket | the same over ssh (3) | – | – | – | – |
+| `acp` | transcript | HTTPS | HTTPS | ✅ | ✅ (4) | ✅ (4) | – |
+
+1. The session's pane has to be known; with `--send-via api`, over claude.ai instead, without a pane.
+2. On a host that accepts no ssh, through [agent-bridge](#sending-messages).
+3. Not on a host reached only through agent-bridge, which reads these transcripts but sends nothing.
+4. For the agents that ask, and that can be renamed: agentknit does neither.
+
+`c` moves a session from `claude tmux pane` to `claude remote control`, which serves everything.
 
 ## Accounts
 
@@ -48,13 +73,14 @@ only that file's account.
   as ❓, as does a ⏳ one whose summary has an id. A question is an id after "Need from
   you" or, without that label, a line that starts with an id and has a "?", outside
   "Answers". See [Stop hook](#stop-hook) to make agents ask that way.
-  📦 = archived. A disconnected session is not listed (see Disconnected sessions). Each session takes two lines, so that the list stays narrow: its title, and below it the harness that runs it (`claude`, `codex`, `agentknit`), then whose and where: `hazelbranch@willow` = the account
+  📦 = archived. A disconnected session is not listed (see Disconnected sessions). Each session takes two lines, so that the list stays narrow: its title, and below it the harness that runs it (`claude`, `codex`, `agentknit`, or another agent of Harness Remote), then whose and where: `hazelbranch@willow` = the account
   (its email's local part without any `+tag`, shown with several accounts) and the host the session runs or
   last ran on (known from the census). On the right, `idle` = since its last event, and below it `age` = since created.
   Live sessions that are not on Remote Control are listed too (the census finds them; claude.ai
   and the phone do not show them): the right side is then their tmux screen. When it asks
   something (❓), `y` picks option 1 if that is Yes, `n` presses Esc, and sending a number
-  picks that option; nothing is pressed if the pane shows another prompt by then. Messages
+  picks that option; nothing is pressed if the pane shows another prompt by then. A dialog without
+  numbers ("Trust this folder?") can only be left with `n`: answer it in its terminal. Messages
   are typed into the pane. Archive, rename and open need Remote Control: `c` types `/rc` into
   the pane, waits until claude.ai lists the session, and only then drops the row of the pane.
   Nothing is typed while the pane asks something. Not listed with `--send-via api`, which runs no census.
@@ -79,7 +105,7 @@ only that file's account.
   transcript is read again 0, 1, 2, 4 and 8 s after a send.
 - Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control` =
   the host it runs or last ran on, model, context size, and the lane it is reached over:
-  `claude remote control`, `claude tmux pane`, `codex`, `agentknit` or `acp`.
+  see [Lanes](#lanes). What is not known is left out, as the model of a Codex or ACP session.
 
 ## Keys
 
@@ -123,13 +149,15 @@ may still get the form wrong on its second try, which is let through.
 
 When the open session waits on a tool permission, a yellow bar shows it:
 `✋ Bash: rm -rf build   y allow · n deny`. `y` allows; `n` asks for an optional reason
-that Claude gets. For an `AskUserQuestion` (`❓ asks:`) `y` opens the question: type an option
+that Claude gets (an ACP agent does not). For an `AskUserQuestion` (`❓ asks:`) `y` opens the question: type an option
 number (`1,3` when several are allowed) or your own answer. A prompt answered elsewhere
-(terminal, phone) disappears on the next poll.
+(terminal, phone) disappears on the next poll. A session that has only its tmux pane shows the
+dialog of that pane instead, see [Screen](#screen).
 
 ## Sending messages
 
-The messages you type go into the tmux pane that runs the session's Claude Code, as
+This is about Claude Code; the others are under [Other harnesses](#other-harnesses). The messages
+you type go into the tmux pane that runs the session's Claude Code, as
 if typed in its terminal (⌨️ in the transcript): typed as keystrokes, 100 characters per
 burst, Ctrl+J between lines, then Enter, over `ssh <host>` when the pane is on another
 machine. Not pasted: Claude Code shows a paste as `[Pasted text]` and sends it wrapped in
@@ -147,7 +175,7 @@ the rule of the census itself. This holds for everything the TUI does over ssh.
 
 A host that accepts no ssh from here (ash, seen from cedar) is reached through agent-fleet's
 `agent-bridge`: `~/bin/agent-bridge.py request HOST` shows the pane of a Claude Code session there and types into
-it, with the same result as over ssh, and reads the transcript of a Codex or agentknit one. It applies to the `hosts` of `~/bin/fleet.json` `agent_bridge`, when this
+it, with the same result as over ssh, and reads the transcript of a Codex or agentknit one, to which nothing can be sent. It applies to the `hosts` of `~/bin/fleet.json` `agent_bridge`, when this
 host is its `rendezvous`; the operator of that host first allows it with `agent-bridge.py trust`. Nothing else goes
 through it: starting, ending or diagnosing a session there says `not reachable from HERE, only its panes are`.
 A send whose answer is lost says `❔ not known if sent` and gives your text back: look before you send it again.
@@ -162,7 +190,7 @@ footer (`esc to close`, `cancel`, `go back`, `exit`), never on a running turn's
 `esc to interrupt`. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
 model as plain text.
 
-Interrupts and permission answers always go over the API, with
+Interrupts and permission answers of a session on Remote Control always go over the API, with
 `anthropic-client-platform: web_claude_ai` (`--platform` to change; also used by
 `--send-via api`). Without it Claude Code takes them as coming from another Claude
 session, not from you.
@@ -256,7 +284,8 @@ The agents that a [Harness Remote](https://github.com/giuliastro/harness-remote)
 listed too (`🔌 acp`): by default those of https://harness.example.org, `--acp URL` for another
 daemon, `--acp ""` for none. Its password is read from the keyring (service
 `harness-remote-willow`, user `harness`), where `remote-agent login` puts it. `i` interrupts,
-`y` and `n` answer permission prompts, `e` renames (not agentknit).
+`y` and `n` answer permission prompts, `e` renames (not agentknit). The first message to one waits
+for the first census, about 30 s: until then another process may be running the session.
 
 The daemon knows every session its agents have on disk. Listed are those at work or waiting for
 you, and those used in the last 24 h, unless another lane serves them: a Claude session on Remote
@@ -267,6 +296,7 @@ the next census moves the session to that lane.
 ## Development
 
 ```
+uv venv && uv pip install -e '.[dev]'          # pulls ../claude-remote-control editable
 pytest -q --cov=agentlanes --cov=ccrtui        # against ccremote.testing.FakeServer, no network
 ruff check . && mypy agentlanes ccrtui tests
 ```
@@ -291,12 +321,12 @@ for r in agents.rows():
     print(r.state, r.harness, r.host, r.title)
 ```
 
-Every session is reached over a `Lane` (`_base.py`), and `Agents` knows no lane in particular:
+Every session is reached over a `Lane` (`_base.py`; what each serves is under [Lanes](#lanes)), and `Agents` knows no lane in particular:
 
 | Lane | Sessions | Besides listing, reading and sending |
 |---|---|---|
 | `ClaudeLane` | Claude Code on Remote Control, over claude.ai | interrupt, answer prompts, rename, archive, start again, open |
-| `PaneLane` | Claude Code not on Remote Control, in its tmux pane | interrupt, answer prompts, put on Remote Control |
+| `PaneLane` | Claude Code not on Remote Control, in its tmux pane | interrupt, answer prompts, put on Remote Control (`attach`) |
 | `CodexLane` | Codex | |
 | `AgentknitLane` | agentknit | |
 | `AcpLane` | The agents of a [Harness Remote](https://github.com/giuliastro/harness-remote) daemon: agentknit, Claude Code… | interrupt, answer prompts, rename (not agentknit) |
@@ -304,8 +334,7 @@ Every session is reached over a `Lane` (`_base.py`), and `Agents` knows no lane 
 To add one: subclass `FileLane` (`_lanes.py`) when the census lists the sessions and each writes its
 transcript to a file: `_targets`, `_entries` and `send`. Else subclass `Lane`: `has`, `rows`,
 `feed`, `read` and `send`. Name in `can` the other operations it overrides; set `name` if its
-harness has another lane. Then add it in
-`lanes()` or `connect()` (`_connect.py`) and to the cases of `tests/test_agents.py`. The TUI does not change.
+harness has another lane. Then add it in `lanes()` or `connect()` (`_connect.py`) and to the cases of `tests/test_agents.py`. The TUI does not change.
 
 In `agentlanes`: `_connect.py` makes an `Agents` (`_agents.py`), the entry point, over every lane;
 `_base.py` says what a lane is; `_claude.py` and `_pane.py` are the two lanes to Claude Code;
