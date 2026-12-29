@@ -17,7 +17,8 @@ from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from rich.text import Text
 from textual.geometry import Offset
 from textual.selection import SELECT_ALL, Selection
-from textual.widgets import DataTable, Input, RichLog, Static
+from textual.widgets import DataTable, Footer, Input, RichLog, Static
+from textual.widgets._footer import FooterKey
 
 from ccrtui import RemoteSessions
 from ccrtui._accounts import Account
@@ -293,6 +294,43 @@ async def test_message_box_wraps_grows_and_ctrl_j_breaks_line() -> None:
         assert box.text == ""
         await pilot.pause()
         assert box.outer_size.height == one_line, "shrinks back once sent"
+
+
+async def test_ctrl_l_clears_the_message_box_and_ctrl_z_undoes() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        box = app.query_one("#msg", MessageBox)
+        await pilot.press("tab", *"one", "ctrl+j", *"two", "up", "ctrl+l")
+        assert box.text == "", "every line, wherever the cursor is"
+        await pilot.press("ctrl+z")
+        assert box.text == "one\ntwo"
+
+
+async def test_footer_lists_the_keys_of_the_focused_part_and_f2_toggles_it() -> None:
+    server = FakeServer()
+    s = server.add_session("s")
+    app = make(server)
+
+    def shown() -> set[str]:
+        return {k.description for k in app.query(FooterKey)}
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current == s)
+        await until(pilot, lambda: {"Hide keys", "Allow/answer", "Deny", "Quit"} <= shown())
+        assert "Send" not in shown()
+        await pilot.press("tab")
+        await until(pilot, lambda: {"Hide keys", "Send", "New line", "Clear"} <= shown())
+        assert "Quit" not in shown(), "q types a q there"
+        footer = app.query_one(Footer)
+        assert footer.outer_size.height == 1
+        await pilot.press("f2")
+        assert not footer.display
+        await pilot.press("f2")
+        assert footer.display
+        assert app.query_one("#msg", MessageBox).text == ""
 
 
 async def test_blank_line_between_messages_and_tool_calls_not_results() -> None:

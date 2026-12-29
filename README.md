@@ -83,11 +83,13 @@ only that file's account.
 
 `y` allow (or answer a question) · `n` deny, with an optional reason for Claude ·
 `s` start an archived session again ·
-`↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows) · `Tab`/`Shift+Tab`/`Esc` back to list ·
+`↑/↓` pick · `m`/`Tab` type, `Enter` sends, `Ctrl+J` new line (the box wraps and grows),
+`Ctrl+L` clears the box (`Ctrl+Z` undoes) · `Tab`/`Shift+Tab`/`Esc` back to list ·
 `PageUp`/`PageDown` scroll the transcript, from the list and the message box alike (new
 entries scroll into view only while you are at its end) · `i` interrupt ·
 `e` rename · `x` end its Claude Code process, then archive (or restore in the archived view) · `a` toggle archived view ·
-`o` open on claude.ai · `r` refresh · `q` quit
+`o` open on claude.ai · `r` refresh · `q` quit ·
+`F2` hide or show the bottom line, which lists the main keys that work where the focus is
 
 `x` ends the process on its host (SIGTERM, then SIGKILL after 15 s) before it archives: archiving
 alone only cuts the Remote Control link, and the process would go on working unseen. If the

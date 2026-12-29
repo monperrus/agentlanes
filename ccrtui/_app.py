@@ -19,7 +19,7 @@ from ccremote import ApiError, Credentials, CredentialsSource, _api, web_url
 from rich.console import RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
-from textual import events, on, work
+from textual import on, work
 from textual.actions import SkipAction
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
@@ -188,7 +188,15 @@ class Transcript(RichLog):
 
 
 class MessageBox(TextArea):
-    """Message input: wraps and grows with its text; Enter sends, Ctrl+J breaks the line."""
+    """Message input: wraps and grows with its text; Enter sends, Ctrl+J breaks the line,
+    Ctrl+L empties it (Ctrl+Z brings the text back)."""
+
+    # Priority: before TextArea's own handling of the key, which inserts a line break
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("enter", "submit", "Send", priority=True),
+        Binding("ctrl+j", "new_line", "New line", priority=True),
+        Binding("ctrl+l", "clear", "Clear", priority=True),
+    ]
 
     class Submitted(Message):
         def __init__(self, box: MessageBox, value: str) -> None:
@@ -199,17 +207,14 @@ class MessageBox(TextArea):
         def control(self) -> MessageBox:
             return self.box
 
-    async def _on_key(self, event: events.Key) -> None:
-        if event.key == "enter":
-            event.stop()
-            event.prevent_default()
-            self.post_message(self.Submitted(self, self.text))
-        elif event.key == "ctrl+j":
-            event.stop()
-            event.prevent_default()
-            self.insert("\n")
-        else:
-            await super()._on_key(event)
+    def action_submit(self) -> None:
+        self.post_message(self.Submitted(self, self.text))
+
+    def action_new_line(self) -> None:
+        self.insert("\n")
+
+    def action_clear(self) -> None:
+        self.clear()
 
 
 class AskScreen(ModalScreen[dict[str, str] | None]):
@@ -296,23 +301,26 @@ class RemoteSessions(App[None]):
     #dialog { width: 70; height: auto; padding: 1 2; border: thick $accent; background: $surface; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("q", "quit", "Quit"),
-        Binding("r", "refresh", "Refresh"),
-        Binding("a", "toggle_archived", "Archived"),
-        Binding("i", "interrupt", "Interrupt"),
-        Binding("e", "rename", "Rename"),
-        Binding("x", "archive", "Archive/restore"),
-        Binding("o", "open_web", "Open web"),
+        # The footer shows these in this order, those that work where the focus is; a
+        # narrow terminal cuts the last ones
+        Binding("f2", "toggle_keys", "Hide keys", priority=True),
+        Binding("tab", "toggle_focus", "List/message", priority=True),
         Binding("y", "allow", "Allow/answer"),
         Binding("n", "deny", "Deny"),
-        Binding("m", "focus_input", "Message"),
+        Binding("i", "interrupt", "Interrupt"),
+        Binding("x", "archive", "Archive/restore"),
+        Binding("q", "quit", "Quit"),
+        Binding("a", "toggle_archived", "Archived"),
+        Binding("e", "rename", "Rename"),
         Binding("s", "start", "Start archived"),
+        Binding("o", "open_web", "Open web"),
+        Binding("r", "refresh", "Refresh"),
+        Binding("m", "focus_input", "Message", show=False),
         Binding("escape", "focus_list", "List", show=False),
-        Binding("tab", "toggle_focus", "List/message", show=False, priority=True),
         Binding("shift+tab", "toggle_focus", "List/message", show=False, priority=True),
         Binding("pageup", "page(-1)", "Transcript up", show=False, priority=True),
         Binding("pagedown", "page(1)", "Transcript down", show=False, priority=True),
-        Binding("ctrl+g", "copy_selection", "Copy", show=False, priority=True),
+        Binding("ctrl+g", "copy_selection", "Copy", priority=True),
         # Priority: hides Textual's own Ctrl+C, which copies, in the screens and text fields
         Binding("ctrl+c", "help_quit", show=False, priority=True, system=True),
     ]
@@ -1297,6 +1305,11 @@ class RemoteSessions(App[None]):
 
     def action_focus_list(self) -> None:
         self.query_one("#sessions", DataTable).focus()
+
+    def action_toggle_keys(self) -> None:
+        """F2: hide or show the line of keyboard shortcuts at the bottom."""
+        keys = self.screen_stack[0].query_one(Footer)
+        keys.display = not keys.display
 
     def action_toggle_focus(self) -> None:
         """Tab / Shift+Tab: jump between the session list and the message input,
