@@ -35,8 +35,8 @@ only that file's account.
 
 ## Screen
 
-- Left: the sessions that need you (❓) at the top, whatever runs them; then the Codex and
-  agentknit ones, the latest activity first; then the Remote Control ones, the latest end of turn first, reordered at each poll
+- Left: the sessions that need you (❓) at the top, then all others, the latest activity first,
+  whatever runs them, reordered at each poll. The activity of a Remote Control session is the end of its last turn
   (`external_metadata.turn.ended_at`; the last event for a session the API gives none).
   The first column is one icon. A session connected to claude.ai (a Claude Code process
   runs it) shows its state: ❓ needs your attention (an open permission
@@ -51,7 +51,7 @@ only that file's account.
   📦 = archived. A disconnected session is not listed (see Disconnected sessions). The second column is the harness that runs it (`claude`, `codex`, `agentknit`). The third column says whose and where: `hazelbranch@willow` = the account
   (its email's local part without any `+tag`, shown with several accounts) and the host the session runs or
   last ran on (known from the census). `age` = since created, `idle` = since its last event.
-  Live sessions that are not on Remote Control come before those that are (the census finds them; claude.ai
+  Live sessions that are not on Remote Control are listed too (the census finds them; claude.ai
   and the phone do not show them): the right side is then their tmux screen. When it asks
   something (❓), `y` picks option 1 if that is Yes, `n` presses Esc, and sending a number
   picks that option; nothing is pressed if the pane shows another prompt by then. Messages
@@ -225,8 +225,8 @@ the local id (its file name) and the cwd (its first one). No match on any host: 
 
 ## Other harnesses
 
-The live Codex and agentknit sessions of the fleet are listed together, the latest activity
-first, before the Remote Control ones; any session that needs you (❓) is above them all. The line above the transcript names their harness and directory (`codex · /home/m/watch`).
+The live Codex and agentknit sessions of the fleet are listed among the Claude ones, all in one
+order: those that need you (❓), then the latest activity first. The line above the transcript names their harness and directory (`codex · /home/m/watch`).
 They come from the fleet census, like the session → pane map above, so they are not listed
 with `--send-via api`. Each is reached over what its harness itself offers; what is read and
 sent on each lane is in [PROTOCOL.md](PROTOCOL.md).

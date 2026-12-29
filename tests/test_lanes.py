@@ -674,7 +674,7 @@ async def test_the_list_is_ordered_by_activity_with_what_needs_you_on_top() -> N
     server.add_session("claude-asks", connection_status="connected", status_bucket="blocked",
                        last_event_at="2026-11-01T00:00:00Z")
     server.add_session("claude-done", connection_status="connected", status_bucket="completed",
-                       last_event_at="2026-12-28T00:00:00Z")
+                       last_event_at="1970-01-01T00:04:10Z")  # 250 s: among the lanes' own
     (old, f_old), (new, f_new), (asks, f_asks) = ak("old"), ak("new"), ak("asks")
     host = Host({f_old: turn("Done."), f_new: turn("Done."), f_asks: turn(ASKS),
                  ROLLOUT: rollout(event({"type": "task_complete"}))})
@@ -689,11 +689,11 @@ async def test_the_list_is_ordered_by_activity_with_what_needs_you_on_top() -> N
         return [r.title for r in app.rows]
     async with app.run_test(size=(160, 40)) as pilot:
         await until(pilot, lambda: titles() == [
-            "asks", "claude-asks", "new", "watch", "old", "claude-done"])
-        host.times[f_old] = 500  # it works again: now the latest of the lanes
+            "claude-asks", "asks", "new", "watch", "claude-done", "old"])
+        host.times[f_old] = 500  # it works again: now the latest of all
         app.refresh_activity()
         await until(pilot, lambda: titles() == [
-            "asks", "claude-asks", "old", "new", "watch", "claude-done"])
+            "claude-asks", "asks", "old", "new", "watch", "claude-done"])
         host.files[f_asks] += rollout({"type": "turn_start", "task": "yes"})  # you answered
         host.times[f_asks] = 600
         app.refresh_activity()

@@ -453,8 +453,10 @@ def look(lanes: Iterable[Lane], known: Mapping[str, Seen]) -> dict[str, Seen]:
 
 
 def by_activity(rows: Iterable[SessionRow], seen: Mapping[str, Seen]) -> list[SessionRow]:
-    """The rows of all lanes together, the latest activity first, with what was *seen* of each.
-    One whose activity is not known is placed by its start."""
+    """The rows of every harness in one order, the latest activity first, with what was *seen*
+    of the lane ones. A Remote Control session counts from the end of its last turn: an idle one
+    that reconnects has new events. One whose activity is not known is placed by its start."""
     known = [replace(r, last_event_at=s.at, worker_status=s.status) if (s := seen.get(r.id)) else r
              for r in rows]
-    return sorted(known, key=lambda r: _instant(r.last_event_at or r.created_at), reverse=True)
+    return sorted(known, reverse=True, key=lambda r: _instant(
+        r.turn_ended_at or r.last_event_at or r.created_at))

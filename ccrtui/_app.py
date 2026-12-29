@@ -576,11 +576,11 @@ class RemoteSessions(App[None]):
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
         rows = [r for r in rows if not r.stopped or self._typing_to(r.id)]
-        if not self.show_archived:  # first: claude.ai and the phone do not show them
+        if not self.show_archived:
             rows = [_unattached.row(u, v) for u in self.unattached.values()
                     if not ((v := self.views.get(u.id)) and v.gone)] + rows
-            rows = _lanes.by_activity((r for lane in self.lanes for r in lane.rows()),
-                                      self.lane_seen) + rows
+            rows = _lanes.by_activity([r for lane in self.lanes for r in lane.rows()] + rows,
+                                      self.lane_seen)
             rows.sort(key=lambda r: r.state != NEEDS_YOU)  # stable: each part keeps its order
         t = self.query_one("#sessions", DataTable)
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
