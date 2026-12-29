@@ -17,7 +17,7 @@ from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import RichLog
 
-from agentlanes import _lanes, _tmux
+from agentlanes import Sent, _lanes, _tmux
 from agentlanes._lanes import (
     AgentknitLane,
     CodexLane,
@@ -33,6 +33,8 @@ from agentlanes._tmux import pane_of
 from ccrtui import RemoteSessions
 from ccrtui._app import MessageBox
 from ccrtui._format import footer
+
+from .test_app import reach
 
 Json = dict[str, Any]
 THREAD = "01a00000-0000-7000-8000-000000000001"
@@ -249,10 +251,10 @@ def test_codex_lane_reads_the_rollout_and_queues_a_message(monkeypatch: pytest.M
     rows = lane.rows()
     assert [(r.id, r.title, r.host, r.summary) for r in rows] == [
         (f"codex-{THREAD}", "watch", "ash", "codex · /home/m/watch")]
-    assert [e.text for e in lane.read(f"codex-{THREAD}")] == ["hi"]
+    assert [e.text for e in lane.read(f"codex-{THREAD}").entries] == ["hi"]
     assert host.ran[-1][:3] == ["ssh", "-o", "BatchMode=yes"]  # cedar → ash
     assert shlex.split(host.ran[-1][-1])[:3] == ["tail", "-c", str(_lanes.TAIL)]
-    assert lane.send(f"codex-{THREAD}", "go on") == "queued"
+    assert lane.send(f"codex-{THREAD}", "go on") == Sent()
     assert shlex.split(host.ran[-1][-1])[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]
 
 
@@ -267,7 +269,7 @@ def test_codex_send_uses_the_real_cli_not_a_wrapper(monkeypatch: pytest.MonkeyPa
     assert script[:3] == ["python3", "-c", _lanes.CODEX_QUEUE_SCRIPT]
     assert script[3:] == ["/home/m/bin/agents.py", THREAD, "go on"]
     assert "os.environ['WAKE_CODEX']" in script[2]  # the override is read on the host
-    assert lane.read("codex-none") == []
+    assert lane.transcript("codex-none") == []
     with pytest.raises(LookupError):
         lane.send("codex-none", "x")
 
@@ -286,7 +288,7 @@ def test_codex_send_finds_the_cli_on_the_sessions_host(monkeypatch: pytest.Monke
         return ""  # codex queue says nothing on success
     lane = CodexLane(host, "ash")
     lane.feed([{**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "host": "hazelbranch"}}])
-    assert lane.send(f"codex-{THREAD}", "go on") == "queued"
+    assert lane.send(f"codex-{THREAD}", "go on") == Sent()
     assert seen[-1][0] == "ssh" and seen[-1][7] == "hazelbranch"  # to the session's host
     script = seen[-1][-1]
     assert "import wake" in script and "codex_exe()" in script  # resolved there
@@ -328,7 +330,7 @@ def test_the_queue_script_runs_as_the_host_would_run_it(tmp_path: Path) -> None:
 def test_a_missing_transcript_reads_as_empty() -> None:
     lane = CodexLane(Host({}), "ash")
     lane.feed([CODEX_CARD])
-    assert lane.read(f"codex-{THREAD}") == []
+    assert lane.transcript(f"codex-{THREAD}") == []
 
 
 def test_agentknit_lane_reads_the_journal_and_sends_over_the_control_socket() -> None:
@@ -336,8 +338,8 @@ def test_agentknit_lane_reads_the_journal_and_sends_over_the_control_socket() ->
     lane = AgentknitLane(host, "cedar")
     lane.feed([AK_CARD])
     assert [r.id for r in lane.rows()] == [f"agentknit-{SID}"]
-    assert [e.text for e in lane.read(f"agentknit-{SID}")] == ["hi"]
-    assert lane.send(f"agentknit-{SID}", "go on") == "queued"
+    assert [e.text for e in lane.read(f"agentknit-{SID}").entries] == ["hi"]
+    assert lane.send(f"agentknit-{SID}", "go on") == Sent()
     script = shlex.split(host.ran[-1][-1])
     assert script[:3] == ["python3", "-c", _lanes.CONTROL_SCRIPT]
     assert script[3] == SOCKET  # the socket's path on the host
@@ -538,7 +540,7 @@ async def test_start_is_refused_on_a_lane_session(tmp_path: Path) -> None:
     host = Host({})
     sid = f"codex-{THREAD}"
     app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
-    app.agents.fleet = Fleet(cards=list, state=tmp_path / "origins.json", run=host, here="ash")
+    reach(app, Fleet(cards=list, state=tmp_path / "origins.json", run=host, here="ash"))
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: sid in [r.id for r in app.rows])
         app._switch(sid)
@@ -588,7 +590,7 @@ async def test_the_last_census_is_listed_until_this_one_is_done(tmp_path: Path) 
     async with app.run_test(size=(120, 40)) as pilot:
         try:
             assert {r.id: r.state for r in app.rows} == {codex: "💤", ak: "💤"}
-            for lane, sid in zip(app.agents.lanes, (codex, ak), strict=True):
+            for lane, sid in zip(app.agents.lanes[2:], (codex, ak), strict=True):
                 with pytest.raises(LookupError, match="last start's census"):
                     lane.send(sid, "hi")  # `codex queue --resume` would start an ended session
         finally:

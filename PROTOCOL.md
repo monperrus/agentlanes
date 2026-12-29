@@ -1,8 +1,8 @@
 # What the TUI speaks on each lane
 
 A lane is the way the TUI reaches the sessions of one harness. Claude Code sessions go over
-claude.ai (Remote Control) or their tmux pane; this document is about the two other lanes,
-Codex and agentknit. Each uses what its harness already offers: nothing here is a protocol of
+claude.ai (`ClaudeLane`) or, when they are not on Remote Control, their tmux pane (`PaneLane`);
+this document is about the two other lanes, Codex and agentknit. Each uses what its harness already offers: nothing here is a protocol of
 this project. The code is [`agentlanes/_lanes.py`](agentlanes/_lanes.py); when this document and the
 code disagree, the code is right and this document is wrong.
 
@@ -13,7 +13,7 @@ code disagree, the code is right and this document is wrong.
 
 ## What a lane serves
 
-A lane session can be listed, read and sent to. Every other key of the TUI is for Claude
+A session of these two lanes can be listed, read and sent to. Every other key of the TUI is for Claude
 sessions and is refused with a message: interrupt (`i`), rename (`e`), archive (`x`), start
 again (`s`), open on claude.ai (`o`), and the answers to permission prompts and questions
 (`y`, `n`). A lane session is never archived by the TUI and leaves the list when the census
@@ -21,7 +21,7 @@ no longer lists it.
 
 ## Activity and state
 
-Every 15 s and after each census, one `stat` per host gives when each transcript file was last
+Every 15 s and after each census, one `stat` per host and lane gives when each transcript file was last
 written: that is the session's latest activity, which places it in the list and fills its
 `idle` time. A transcript written to since the last look is read again: ⚙️ while its turn
 runs, ❓ when the turn ended with a question that has an id, else ✅. A session whose host does

@@ -145,7 +145,7 @@ def test_a_lane_session_behind_the_bridge_is_read_through_it(bridge: Bridge) -> 
     bridge.say("read", {"at": 1000.25, "tail": tail})
     seen = _lanes.look([lane], {})
     assert seen == {"agentknit-3762": _lanes.Seen("1970-01-01T00:16:40.250000+00:00", "requires_action", 1000.25)}
-    assert [e.kind for e in lane.read("agentknit-3762")] == ["assistant", "turn"]
+    assert [e.kind for e in lane.read("agentknit-3762").entries] == ["assistant", "turn"]
     for said in ({"at": 1000.25}, {"at": 0}, {"exit": 1, "why": "not connected"}, {"exit": 3, "why": "?"}):
         bridge.say("read", said)
         assert _lanes.look([lane], seen) == seen

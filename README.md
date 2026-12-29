@@ -264,23 +264,37 @@ Two packages, and imports go one way only (`tests/test_layers.py` checks it):
 
 ```python
 import httpx
-from agentlanes import Agents, Fleet, from_file, lanes
+from agentlanes import Fleet, connect, from_file
 
 fleet = Fleet()
-agents = Agents(httpx.Client(timeout=20), from_file(None), fleet=fleet, panes=fleet.census,
-                lanes=lanes(fleet.run, fleet.here))
+agents = connect(httpx.Client(timeout=20), from_file(None), fleet=fleet, panes=fleet.census)
 agents.census()  # about 30 s
-agents.adopt_census()
+agents.refresh()
 agents.refresh_activity()
-for r in agents.rows(agents.refresh().live):
+for r in agents.rows():
     print(r.state, r.harness, r.host, r.title)
 ```
 
-In `agentlanes`: `_agents.py` is the entry point, `Agents`;
+Every session is reached over a `Lane` (`_base.py`), and `Agents` knows no lane in particular:
+
+| Lane | Sessions | Besides listing, reading and sending |
+|---|---|---|
+| `ClaudeLane` | Claude Code on Remote Control, over claude.ai | interrupt, answer prompts, rename, archive, start again, open |
+| `PaneLane` | Claude Code not on Remote Control, in its tmux pane | interrupt, answer prompts |
+| `CodexLane` | Codex | |
+| `AgentknitLane` | agentknit | |
+
+To add one: subclass `FileLane` (`_lanes.py`) when the census lists the sessions and each writes its
+transcript to a file: `_targets`, `_entries` and `send`. Else subclass `Lane`: `has`, `rows`,
+`feed`, `read` and `send`. Name in `can` the other operations it overrides. Then add it in
+`lanes()`, or in `_connect.py`, and to the cases of `tests/test_agents.py`. The TUI does not change.
+
+In `agentlanes`: `_connect.py` makes an `Agents` (`_agents.py`), the entry point, over every lane;
+`_base.py` says what a lane is; `_claude.py` and `_pane.py` are the two lanes to Claude Code;
 `_model.py` turns API JSON into rows and transcript entries (pure);
-`_lanes.py` lists, reads and sends to Codex and agentknit sessions over their own channels;
+`_lanes.py` has the lanes to Codex and agentknit;
 `_tmux.py` maps sessions to tmux panes and types into them;
-`_unattached.py` finds the Claude sessions not on Remote Control, and looks at their panes;
+`_unattached.py` finds the Claude sessions not on Remote Control, and runs the look at a pane;
 `_hosts.py` runs a command on a fleet host, `_ssh.py` picks the name ssh gets for it;
 `_bridge.py` asks agent-bridge for the panes and transcripts of a host without ssh access;
 `_accounts.py` finds the accounts Claude Code is logged in as, with credentials;

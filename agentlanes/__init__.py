@@ -1,6 +1,6 @@
 """agentlanes: list the agents of the fleet and reach each over its lane, whatever harness runs
 it. Claude Code sessions go over claude.ai (Remote Control) or their tmux pane, Codex and
-agentknit ones over what those harnesses speak (PROTOCOL.md). `Agents` is the entry point.
+agentknit ones over what those harnesses speak (PROTOCOL.md). `connect` gives an `Agents`, the entry point.
 No user interface here: `ccrtui` is one, built on this."""
 
 from __future__ import annotations
@@ -9,19 +9,22 @@ from ccremote import CredentialsSource, from_file
 from ccremote._api import HUMAN_PLATFORMS
 
 from ._accounts import Account, discover
-from ._agents import (
+from ._agents import Agents
+from ._base import (
     API_FAILURES,
     FAILURES,
-    Agents,
-    Asked,
-    Listing,
+    Lane,
     NotSent,
     NotStarted,
+    Reading,
+    Refused,
     Sent,
     explain,
 )
+from ._claude import ClaudeLane
+from ._connect import connect
 from ._diagnose import Diagnosis
-from ._lanes import Lane, lanes
+from ._lanes import AgentknitLane, CodexLane, FileLane, lanes
 from ._model import (
     Entry,
     Json,
@@ -30,20 +33,18 @@ from ._model import (
     allow,
     answer_for,
     deny,
-    render_event,
-    seq,
-    track_permission,
 )
+from ._pane import PaneLane
 from ._quota import Quota, Window
 from ._restart import Fleet, Origin
 from ._terminate import NotTerminated
 from ._tmux import Pane, type_into
-from ._unattached import Unattached, View
+from ._unattached import View
 
 __all__ = [
-    "API_FAILURES", "FAILURES", "HUMAN_PLATFORMS", "Account", "Agents", "Asked",
-    "CredentialsSource", "Diagnosis", "Entry", "Fleet", "Json", "Lane", "Listing", "NotSent",
-    "NotStarted", "NotTerminated", "Origin", "Pane", "Permission", "Quota", "Sent", "SessionRow",
-    "Unattached", "View", "Window", "allow", "answer_for", "deny", "discover", "explain",
-    "from_file", "lanes", "render_event", "seq", "track_permission", "type_into",
+    "API_FAILURES", "FAILURES", "HUMAN_PLATFORMS", "Account", "AgentknitLane", "Agents",
+    "ClaudeLane", "CodexLane", "CredentialsSource", "Diagnosis", "Entry", "FileLane", "Fleet",
+    "Json", "Lane", "NotSent", "NotStarted", "NotTerminated", "Origin", "Pane", "PaneLane",
+    "Permission", "Quota", "Reading", "Refused", "Sent", "SessionRow", "View", "Window", "allow",
+    "answer_for", "connect", "deny", "discover", "explain", "from_file", "lanes", "type_into",
 ]

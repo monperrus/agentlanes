@@ -46,6 +46,14 @@ def test_the_tui_uses_only_what_the_library_exports() -> None:
             assert not [i for i in imports(f) if i.startswith(("agentlanes._", "ccremote._"))], f.name
 
 
+def test_only_connect_names_a_lane() -> None:
+    """`Agents` and the TUI treat every lane alike: a new one is added in `_connect`."""
+    lanes = {"ClaudeLane", "PaneLane", "FileLane", "CodexLane", "AgentknitLane"}
+    for f in (ROOT / "agentlanes" / "_agents.py", *(ROOT / "ccrtui").glob("*.py")):
+        names = {n.id for n in ast.walk(ast.parse(f.read_text())) if isinstance(n, ast.Name)}
+        assert not (names | {i.rpartition(".")[2] for i in imports(f)}) & lanes, f.name
+
+
 @pytest.mark.parametrize("package", ["agentlanes", "ccrtui"])
 def test_no_cycle_among_the_modules_of_a_package(package: str) -> None:
     files = {f"{package}.{f.stem}": f for f in (ROOT / package).glob("*.py")}

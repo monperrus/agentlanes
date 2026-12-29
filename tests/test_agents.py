@@ -1,51 +1,120 @@
-"""The library on its own, without the TUI: one list over every lane, and one way to send."""
+"""The library on its own, without the TUI: every lane under the same abstraction."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 
-from agentlanes import Agents, Fleet, NotSent, NotStarted, NotTerminated, lanes
+from agentlanes import Agents, Fleet, Lane, NotSent, NotTerminated, Pane, Refused, connect
 
-from .test_lanes import AK_CARD, CODEX_CARD, Host
+from .test_lanes import AK_CARD, CODEX_CARD, JOURNAL, ROLLOUT, Host, item, rollout
+
+PANE_CARD = {
+    "name": "stuck", "supportedInterfaces": [{"url": "tmux://ash/tmp/s?pane=%2594"}],
+    "x-fleet": {"harness": "claude", "host": "ash", "pid": 42, "session": "f11e"}}
+SCREEN = {"alive": True, "screen": "earlier", "dialog": "", "status": "idle"}
+OPERATIONS = {"interrupt", "answer", "press", "rename", "archive", "start", "open"}
 
 
-def agents_of(server: FakeServer, tmp_path: Path, host: Host) -> Agents:
-    fleet = Fleet(cards=lambda: [CODEX_CARD, AK_CARD], state=tmp_path / "origins.json", run=host,
-                  here="ash")
-    return Agents(server.client(), lambda: Credentials(OAUTH, TRUSTED), fleet=fleet,
-                  panes=fleet.census, lanes=lanes(host, "ash"))
+class Hosts(Host):
+    """`Host`, and a tmux pane that shows SCREEN."""
+
+    def __call__(self, argv: list[str]) -> str:
+        return json.dumps(SCREEN) if "capture-pane" in argv[-1] else super().__call__(argv)
 
 
-def test_one_list_over_every_lane(tmp_path: Path) -> None:
-    server = FakeServer()
+def fleet_of(server: FakeServer, tmp_path: Path) -> tuple[Agents, dict[str, str], list[str]]:
+    """Agents over one session per lane: title → id, and what was typed into panes."""
     s = server.add_session("alpha", connection_status="connected")
-    agents = agents_of(server, tmp_path, Host({}))
-    assert not agents.remember(), "no earlier census"
-    assert [r.id for r in agents.rows(agents.refresh().live)] == [s]
+    server.worker_send(s, {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "earlier"}]}})
+    rc = {"name": "alpha", "supportedInterfaces": [
+        {"url": "claude-remote-control://session_" + s.removeprefix("cse_")},
+        {"url": "tmux://ash/tmp/s?pane=%2595"}], "x-fleet": {"host": "ash"}}
+    host = Hosts({
+        ROLLOUT: rollout(item({"type": "message", "role": "assistant",
+                               "content": [{"type": "output_text", "text": "earlier"}]})),
+        JOURNAL: rollout({"type": "message", "msg": {"role": "assistant", "content": "earlier"}})})
+    fleet = Fleet(cards=lambda: [rc, PANE_CARD, CODEX_CARD, AK_CARD],
+                  state=tmp_path / "origins.json", run=host, here="ash")
+    typed: list[str] = []
+
+    def typer(pane: Pane, text: str) -> None:
+        typed.append(text)
+    agents = connect(server.client(), lambda: Credentials(OAUTH, TRUSTED), fleet=fleet,
+                     panes=fleet.census, typer=typer)
     agents.census()
-    assert len(agents.rows([])) == 0, "not listed until adopted"
-    agents.adopt_census()
-    listed = agents.rows(agents.refresh().live)
-    assert {r.harness: r.title for r in listed} == {
-        "claude": "alpha", "codex": "watch", "agentknit": "hud"}
-    assert {agents.lane_of(r.id) is None for r in listed if r.harness == "claude"} == {True}
-    assert agents_of(server, tmp_path, Host({})).remember(), "the next start remembers it"
+    assert agents.refresh() == []
+    return agents, {r.title: r.id for r in agents.rows()}, typed
 
 
-def test_what_cannot_be_done_is_raised_not_said(tmp_path: Path) -> None:
+@pytest.mark.parametrize("title", ["alpha", "stuck", "watch", "hud"])
+def test_what_every_lane_does(tmp_path: Path, title: str) -> None:
+    """List, read, read again, send, and refuse what is not in `can`: the same calls on each."""
+    agents, ids, _ = fleet_of(FakeServer(), tmp_path)
+    assert set(ids) == {"alpha", "stuck", "watch", "hud"}
+    sid = ids[title]
+    lane = agents.lane_of(sid)
+    assert lane is not None and [x for x in agents.lanes if x.has(sid)] == [lane], "one lane each"
+    row = next(r for r in lane.rows() if r.id == sid)
+    assert row.harness == lane.kind and lane.rows(archived=True) == []
+    reading = agents.read(sid)
+    shown = reading.view.screen if reading.view else reading.entries[-1].text
+    assert shown == "earlier"
+    assert agents.read(sid, reading) == reading, "nothing new"
+    agents.send(sid, "hello")
+    assert lane.can <= OPERATIONS
+    for op in OPERATIONS:
+        assert bool(agents.refusal(sid, op)) == (op not in lane.can)
+    if "rename" not in lane.can:
+        with pytest.raises(Refused, match="."):
+            agents.rename(sid, "x")
+
+
+def test_a_message_goes_over_the_lane_of_its_session(tmp_path: Path) -> None:
+    agents, ids, typed = fleet_of(FakeServer(), tmp_path)
+    for title in ("alpha", "stuck"):
+        agents.send(ids[title], title)
+    assert typed == ["alpha", "stuck"], "both Claude lanes type into the pane"
+    agents.send(ids["watch"], "x")
+    agents.send(ids["hud"], "x")
+    assert typed == ["alpha", "stuck"]
+
+
+def test_a_reading_goes_on_from_the_one_before(tmp_path: Path) -> None:
+    server = FakeServer()
+    agents, ids, _ = fleet_of(server, tmp_path)
+    first = agents.read(ids["alpha"])
+    server.worker_send(ids["alpha"], {"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "later"}]}})
+    second = agents.read(ids["alpha"], first)
+    assert [e.text for e in second.entries] == ["earlier", "later"]
+    assert second.entries[:1] == first.entries and second.cursor > first.cursor
+
+
+def test_what_cannot_be_done_is_raised_not_said() -> None:
     server = FakeServer()
     s = server.add_session("alpha", connection_status="connected")
-    agents = agents_of(server, tmp_path, Host({}))
-    row = agents.refresh().live[0]
-    assert agents.unmapped(s)
+    agents = connect(server.client(), lambda: Credentials(OAUTH, TRUSTED), panes=dict)
+    agents.refresh()
     with pytest.raises(NotSent, match="no tmux pane known"):
         agents.send(s, "hello")
-    agents.fleet = None
+    with pytest.raises(NotSent, match="no longer listed"):
+        agents.send("codex-gone", "hello")
     with pytest.raises(NotTerminated):
-        agents.archive(row)
+        agents.archive(agents.rows()[0])
     assert server.sessions[s].status != "archived"
-    assert issubclass(NotStarted, Exception)
+
+
+def test_a_lane_that_only_lists_reads_and_sends_needs_nothing_else() -> None:
+    lane = Lane()
+    lane.kind = "new"
+    assert not (lane.refresh() or lane.stopped() or lane.quotas())
+    assert not lane.refresh_activity() and not lane.discover() and lane.owner("x") == ""
+    for call in (lane.interrupt, lane.restore, lane.url, lane.diagnose, lane.archive_stopped):
+        with pytest.raises(Refused, match="^new session: "):
+            call("x")

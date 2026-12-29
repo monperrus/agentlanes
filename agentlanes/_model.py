@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -156,6 +156,14 @@ def _instant(iso: str) -> datetime:
     except ValueError:
         return datetime.min.replace(tzinfo=UTC)
     return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def by_activity(rows: Iterable[SessionRow]) -> list[SessionRow]:
+    """The rows of every harness in one order, the latest activity first. A Remote Control session
+    counts from the end of its last turn: an idle one that reconnects has new events. One whose
+    activity is not known is placed by its start."""
+    return sorted(rows, reverse=True, key=lambda r: _instant(
+        r.turn_ended_at or r.last_event_at or r.created_at))
 
 
 # --- transcript ---------------------------------------------------------------

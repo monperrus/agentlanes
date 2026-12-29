@@ -20,6 +20,7 @@ from textual.selection import SELECT_ALL, Selection
 from textual.widgets import DataTable, Footer, Input, RichLog, Static
 from textual.widgets._footer import FooterKey
 
+from agentlanes import ClaudeLane, Entry, PaneLane, Reading
 from agentlanes._accounts import Account
 from agentlanes._restart import Fleet, Origin
 from agentlanes._unattached import View
@@ -53,6 +54,19 @@ def make(server: FakeServer) -> RemoteSessions:
     return RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2)
 
 
+def claude(app: RemoteSessions) -> ClaudeLane:
+    return next(lane for lane in app.agents.lanes if isinstance(lane, ClaudeLane))
+
+
+def reach[F: Fleet | None](app: RemoteSessions, fleet: F) -> F:
+    """Let the lanes of *app* reach the hosts of *fleet*."""
+    app.agents.fleet = fleet
+    for lane in app.agents.lanes:
+        if isinstance(lane, ClaudeLane | PaneLane):
+            lane.fleet = fleet
+    return fleet
+
+
 async def until(pilot: object, cond: Callable[[], bool], timeout: float = 5.0) -> None:
     for _ in range(int(timeout / 0.05)):
         if cond():
@@ -74,8 +88,8 @@ async def test_list_transcript_send_interrupt_archive(tmp_path: Path) -> None:
     server.worker_send(b, {"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Which branch?"}]}})
     app = make(server)
-    app.agents.fleet = FakeFleet(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}',
-                                         a: "f11e\t/home/m/a\n"})
+    reach(app, FakeFleet(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}',
+                                         a: "f11e\t/home/m/a\n"}))
     async with app.run_test(size=(120, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 2)
@@ -120,7 +134,7 @@ async def test_a_session_whose_process_may_still_run_is_not_archived(
     s = server.add_session("emotions")
     app = make(server)
     if found is not None:
-        app.agents.fleet = FakeFleet(tmp_path, {**found, **({s: "f11e\t/r\n"} if found else {})})
+        reach(app, FakeFleet(tmp_path, {**found, **({s: "f11e\t/r\n"} if found else {})}))
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
         await pilot.press("x")
@@ -141,7 +155,7 @@ async def test_archiving_ends_the_process_first(tmp_path: Path) -> None:
             return super()._run(argv)
 
     app = make(server)
-    app.agents.fleet = Watching(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}', s: "f\t/r\n"})
+    reach(app, Watching(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}', s: "f\t/r\n"}))
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
         await pilot.press("x")
@@ -179,9 +193,13 @@ async def test_late_events_of_a_session_left_behind_are_dropped() -> None:
     app = make(server)
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
-        app._append("cse_other", [{"source": "worker", "sequence_num": "99", "payload": {
-            "type": "assistant", "message": {"content": [{"type": "text", "text": "stale"}]}}}])
-        assert "stale" not in log_text(app) and app.last_seq < 99
+        await until(pilot, lambda: app.shown is not None)
+        shown = app.shown
+        app._draw("cse_other", Reading((Entry("assistant", "stale"),), cursor=99))
+        assert "stale" not in log_text(app) and app.shown is shown
+        app._draw(s, Reading((Entry("assistant", "newer"),), cursor=9))
+        app._draw(s, Reading((Entry("assistant", "stale"),), cursor=8))  # overtaken
+        assert "newer" in log_text(app) and "stale" not in log_text(app)
 
 
 async def test_tab_and_shift_tab_jump_between_list_and_input() -> None:
@@ -254,7 +272,8 @@ async def test_redrawing_a_pane_screen_leaves_the_reader_where_they_scrolled() -
         log = app.query_one("#log", RichLog)
 
         def show(last: str) -> None:
-            app._show_view(s, View(True, "\n".join([*(f"row {i}" for i in range(90)), last])))
+            app._draw(s, Reading(view=View(
+                True, "\n".join([*(f"row {i}" for i in range(90)), last]))))
 
         show("one")
         await until(pilot, lambda: log.max_scroll_y > 0 and log.is_vertical_scroll_end)
@@ -493,7 +512,7 @@ async def test_a_session_takes_two_lines_and_leaves_the_width_to_the_transcript(
     app = make(server)
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
-        app.agents.panes = {s: Pane("a-host-with-quite-a-long-name-of-its-own", "%1")}
+        claude(app).panes = {s: Pane("a-host-with-quite-a-long-name-of-its-own", "%1")}
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: "a-host" in str(table.get_row_at(0)[1]))
         await pilot.pause()
@@ -656,7 +675,7 @@ async def test_poll_landing_right_after_a_cursor_move_keeps_it() -> None:
         await until(pilot, lambda: app.current == a and len(app.rows) == 2)
         table = app.query_one("#sessions", DataTable)
         table.action_cursor_down()  # RowHighlighted(b) is queued, not handled yet
-        app._show_rows(list(app.rows))  # a poll lands in between
+        app._show_rows()  # a poll lands in between
         await until(pilot, lambda: app.current == b)
         assert table.cursor_row == 1
 
@@ -698,7 +717,7 @@ async def test_done_session_asking_a_question_behind_many_init_events_shows_as_b
         await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(a, "❓"), (b, "✅")])
         server.worker_send(a, {"type": "system", "subtype": "init"})
         server.sessions[a].extra["last_event_at"] = "2026-11-03T00:00:00Z"
-        await until(pilot, lambda: app.agents.asks[a].at == "2026-11-03T00:00:00Z")
+        await until(pilot, lambda: claude(app).asks[a].at == "2026-11-03T00:00:00Z")
         assert [r.state for r in app.rows] == ["❓", "✅"]  # one more init: still asking
         say(a, "Rotated.\n\n- Need from you: None")
         server.sessions[a].extra["last_event_at"] = "2026-11-04T00:00:00Z"
@@ -727,7 +746,7 @@ async def test_messages_go_to_the_tmux_pane_not_the_api() -> None:
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
                          panes=lambda: {s: pane}, typer=lambda p, t: typed.append((p, t)))
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
+        await until(pilot, lambda: app.current == s and bool(claude(app).panes))
         await pilot.press("m", *"go on", "enter")
         await until(pilot, lambda: typed == [(pane, "go on")])
         assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
@@ -742,7 +761,7 @@ async def test_sent_text_shows_at_once_until_the_transcript_has_it() -> None:
                          panes=lambda: {s: Pane("cedar", "%3")},
                          typer=lambda p, t: typed.append(t))
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
+        await until(pilot, lambda: app.current == s and bool(claude(app).panes))
         await pilot.press("m", *"go on", "enter")
         outbox = app.query_one("#outbox", Static)
         await until(pilot, lambda: outbox.display and "go on" in str(outbox.render()))
@@ -763,7 +782,7 @@ async def test_slash_command_is_typed_and_leaves_the_outbox_at_once() -> None:
                          panes=lambda: {s: Pane("cedar", "%3")},
                          typer=lambda p, t: typed.append(t))
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
+        await until(pilot, lambda: app.current == s and bool(claude(app).panes))
         await pilot.press("m", *"/cost", "enter")
         await until(pilot, lambda: typed == ["/cost"])
         outbox = app.query_one("#outbox", Static)
@@ -778,7 +797,7 @@ async def test_closed_dialog_of_a_slash_command_is_shown() -> None:
                          panes=lambda: {s: Pane("cedar", "%3")},
                          typer=lambda p, t: "\n  Cost  $1.23\n\n  esc to close\n")
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
+        await until(pilot, lambda: app.current == s and bool(claude(app).panes))
         await pilot.press("m", *"/cost", "enter")
         await until(pilot, lambda: any("$1.23" in str(n.message) and "/cost" in n.title
                                        for n in app._notifications))
@@ -914,7 +933,7 @@ async def test_disconnected_sessions_are_archived_and_never_listed(tmp_path: Pat
     on = server.add_session("on")
     off = [server.add_session(t, connection_status="disconnected") for t in ("off1", "off2")]
     app = make(server)
-    app.agents.fleet = hosts(tmp_path, GONE, *off)
+    reach(app, hosts(tmp_path, GONE, *off))
     listed: set[str] = set()
     async with app.run_test(size=(120, 40)) as pilot:
         def swept() -> bool:
@@ -940,9 +959,9 @@ async def test_a_disconnected_session_that_may_still_run_is_hidden_not_archived(
             return super()._run(argv)
 
     app = make(server)
-    app.agents.fleet = {"alive": hosts(tmp_path, ALIVE, s), "no transcript found":
+    reach(app, {"alive": hosts(tmp_path, ALIVE, s), "no transcript found":
                      hosts(tmp_path, GONE), "host down": Down(tmp_path, {s: "f11e\t/r\n"}),
-                     "no hosts": None}[why]
+                     "no hosts": None}[why])
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: s in app.diagnoses if app.agents.fleet else bool(app.rows))
         await asyncio.sleep(0.6)  # a few polls
@@ -960,7 +979,7 @@ async def test_a_session_that_reconnects_meanwhile_is_not_archived(tmp_path: Pat
             return super()._run(argv)
 
     app = make(server)
-    app.agents.fleet = Slow(tmp_path, hosts(tmp_path, GONE, s).found)
+    reach(app, Slow(tmp_path, hosts(tmp_path, GONE, s).found))
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: [r.id for r in app.rows] == [s])
         await asyncio.sleep(0.5)
@@ -972,7 +991,7 @@ async def test_the_session_being_typed_to_stays_until_the_box_is_left(tmp_path: 
     s = server.add_session("emotions", last_event_at="2026-12-07T10:00:00Z")
     other = server.add_session("other", last_event_at="2026-12-07T09:00:00Z")
     app = make(server)
-    app.agents.fleet = hosts(tmp_path, GONE, s)
+    reach(app, hosts(tmp_path, GONE, s))
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
         await pilot.press("m", *"he")
@@ -994,7 +1013,7 @@ async def test_start_restores_an_archived_session_and_leaves_it_time_to_connect(
     s = server.add_session("emotions", connection_status="disconnected")
     server.sessions[s].status = "archived"
     app = make(server)
-    fleet = app.agents.fleet = hosts(tmp_path, GONE, s)
+    fleet = reach(app, hosts(tmp_path, GONE, s))
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("a")
         await until(pilot, lambda: app.current == s)
@@ -1013,7 +1032,7 @@ async def test_an_archived_session_still_running_is_not_started(tmp_path: Path) 
     s = server.add_session("emotions", connection_status="disconnected")
     server.sessions[s].status = "archived"
     app = make(server)
-    fleet = app.agents.fleet = hosts(tmp_path, ALIVE, s)
+    fleet = reach(app, hosts(tmp_path, ALIVE, s))
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("a")
         await until(pilot, lambda: app.current == s)
@@ -1027,7 +1046,7 @@ async def test_start_key_says_so_when_no_host_has_the_transcript(tmp_path: Path)
     s = server.add_session("gone", connection_status="disconnected")
     server.sessions[s].status = "archived"
     app = make(server)
-    fleet = app.agents.fleet = FakeFleet(tmp_path, {})
+    fleet = reach(app, FakeFleet(tmp_path, {}))
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("a")
         await until(pilot, lambda: app.current == s)
@@ -1097,6 +1116,13 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
                      lambda: Credentials("C:x", TRUSTED))
     app = RemoteSessions(http, lambda: Credentials("nobody", None), interval=0.2,
                          accounts=lambda _: [*accounts, broken])
+    told: list[str] = []  # every popup: they expire after 5 s
+    notify = app.notify
+
+    def record(message: str, **how: Any) -> None:
+        told.append(message)
+        notify(message, **how)
+    app.notify = record  # type: ignore[method-assign]
     async with app.run_test(size=(140, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: table.row_count == 2)
@@ -1111,8 +1137,8 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
         await until(pilot, lambda: any(e["payload"].get("request") == {"subtype": "interrupt"}
                                        for e in a.sessions[alpha].inbound))
         await asyncio.sleep(0.6)  # polls go on: the broken account is said once
-        said = [n for n in app._notifications if "broken (oak:/h/.claude)" in str(n.message)]
-        assert len(said) == 1 and "401" in str(said[0].message)
+        said = [t for t in told if "broken (oak:/h/.claude)" in t]
+        assert len(said) == 1 and "401" in said[0]
 
 
 async def test_the_list_says_account_and_host_the_session_runs_or_last_ran_on(

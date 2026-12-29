@@ -21,8 +21,9 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import _bridge
+from ._base import Lane, Reading, Sent
 from ._hosts import Run, on_host
-from ._model import Entry, SessionRow, _clip, _instant, asks_you, tool_summary
+from ._model import Entry, SessionRow, _clip, asks_you, tool_summary
 from ._tmux import Pane, pane_of
 
 Json = dict[str, Any]
@@ -31,7 +32,6 @@ CODEX_ROLLOUT_MEANS = "codex-rollout"
 JOURNAL_MEANS = "agentknit-journal"
 CONTROL_SCHEME = "agentknit-control://"
 TAIL = 256 * 1024  # bytes of a transcript file read per poll
-LANE_ACTIONS = frozenset({"send"})  # what a lane serves; every other key is Claude-only
 
 
 @dataclass(frozen=True)
@@ -169,23 +169,22 @@ def codex_targets(cards: list[Json]) -> dict[str, Target]:
     return out
 
 
-class Lane:
-    """What `Agents` asks of one harness's sessions. A lane never runs the census itself:
-    one takes 15 to 45 s over ssh to every host, and the list is drawn on the UI thread,
-    so a lane that ran its own would freeze a UI on every poll. `Agents` gives the
-    lanes the cards of each census it runs (`feed`); until then, and after a failed
-    census, a lane lists nothing."""
-
-    kind = ""
+class FileLane(Lane):
+    """A lane to a harness that lists its sessions in the census and writes each one's transcript
+    to a file on its host. A subclass says which cards are its own (`_targets`), what the lines of
+    the file mean (`_entries`; a `turn` entry ends a turn), and how to `send`."""
 
     def __init__(self, run: Run, here: str) -> None:
         self.run, self.here = run, here
         self.targets: dict[str, Target] = {}
         self.confirmed = True
+        self.seen: dict[str, Seen] = {}  # row id → what its transcript last showed
 
-    def feed(self, cards: list[Json], confirmed: bool = True) -> None:
-        """The cards of a census: the sessions to list from now on. Not *confirmed*: a census
-        of an earlier start, whose sessions may have ended since."""
+    def has(self, sid: str) -> bool:
+        return sid in self.targets
+
+    def feed(self, cards: list[Json], confirmed: bool = True,
+             panes: Mapping[str, Pane] | None = None) -> None:
         self.targets, self.confirmed = self._targets(cards), confirmed
 
     def _check_confirmed(self, sid: str) -> None:
@@ -196,10 +195,25 @@ class Lane:
     def _targets(self, cards: list[Json]) -> dict[str, Target]:
         raise NotImplementedError
 
-    def rows(self) -> list[SessionRow]:
-        return [_row(t, self.kind, self.confirmed) for t in self.targets.values()]
+    def rows(self, archived: bool = False) -> list[SessionRow]:
+        if archived:
+            return []
+        rows = [_row(t, self.kind, self.confirmed) for t in self.targets.values()]
+        return [replace(r, last_event_at=s.at, worker_status=s.status)
+                if (s := self.seen.get(r.id)) else r for r in rows]
 
-    def read(self, sid: str) -> list[Entry]:
+    def refresh_activity(self) -> bool:
+        seen = look([self], dict(self.seen))
+        if seen == self.seen:
+            return False
+        self.seen = seen
+        return True
+
+    def read(self, sid: str, shown: Reading | None = None) -> Reading:
+        return Reading(tuple(self.transcript(sid)))
+
+    def transcript(self, sid: str) -> list[Entry]:
+        """The entries of the end of its file, whole each time: no line is ever missed."""
         t = self.targets.get(sid)
         if t is None or not t.journal:
             return []
@@ -220,11 +234,8 @@ class Lane:
     def _entries(self, lines: list[str]) -> list[Entry]:
         raise NotImplementedError
 
-    def send(self, sid: str, text: str) -> str:
-        raise NotImplementedError
 
-
-class CodexLane(Lane):
+class CodexLane(FileLane):
     """Codex sessions: the rollout file to read, `codex queue` to send."""
 
     kind = "codex"
@@ -235,7 +246,7 @@ class CodexLane(Lane):
     def _entries(self, lines: list[str]) -> list[Entry]:
         return codex_entries(lines)
 
-    def send(self, sid: str, text: str) -> str:
+    def send(self, sid: str, text: str) -> Sent:
         self._check_confirmed(sid)
         t = self.targets.get(sid)
         if t is None:
@@ -243,7 +254,7 @@ class CodexLane(Lane):
         self.run(on_host(t.host, shlex.join(
             ["python3", "-c", CODEX_QUEUE_SCRIPT, str(Path.home() / "bin" / "agents.py"),
              t.thread, text]), self.here))
-        return "queued"
+        return Sent()
 
 
 # --- agentknit -------------------------------------------------------------------
@@ -333,7 +344,7 @@ def control_request(run: Run, host: str, here: str, path: str, request: Json) ->
     return reply
 
 
-class AgentknitLane(Lane):
+class AgentknitLane(FileLane):
     """agentknit sessions: the journal to read, the control socket to send."""
 
     kind = "agentknit"
@@ -344,7 +355,7 @@ class AgentknitLane(Lane):
     def _entries(self, lines: list[str]) -> list[Entry]:
         return agentknit_entries(lines)
 
-    def send(self, sid: str, text: str) -> str:
+    def send(self, sid: str, text: str) -> Sent:
         self._check_confirmed(sid)
         t = self.targets.get(sid)
         if t is None:
@@ -355,11 +366,11 @@ class AgentknitLane(Lane):
                                 {"cmd": "send", "message": text})
         if reply.get("ok") is not True:
             raise OSError(f"control socket: {reply.get('error') or reply}")
-        return "queued"
+        return Sent()
 
 
 def lanes(run: Run, here: str) -> list[Lane]:
-    """Both lanes, each fed with the cards of each census `Agents` runs."""
+    """The lanes to the harnesses other than Claude Code."""
     return [CodexLane(run, here), AgentknitLane(run, here)]
 
 
@@ -413,7 +424,7 @@ def status_of(entries: list[Entry]) -> str:
     return "idle"
 
 
-def _look_far(lane: Lane, t: Target, seen: Seen | None) -> Seen | None:
+def _look_far(lane: FileLane, t: Target, seen: Seen | None) -> Seen | None:
     """`look` at one session of a host behind the bridge, which says both things at once."""
     try:
         said = lane.bridge_read(t, seen.mtime if seen else 0)
@@ -426,7 +437,7 @@ def _look_far(lane: Lane, t: Target, seen: Seen | None) -> Seen | None:
                 status_of(lane.entries(str(said["tail"]))), mtime)
 
 
-def look(lanes: Iterable[Lane], known: Mapping[str, Seen]) -> dict[str, Seen]:
+def look(lanes: Iterable[FileLane], known: Mapping[str, Seen]) -> dict[str, Seen]:
     """What every lane session shows now. A transcript is read only when it was written to since
     *known*; a session that cannot be read now keeps what is known of it."""
     owner = {sid: (lane, t) for lane in lanes for sid, t in list(lane.targets.items())}
@@ -444,19 +455,9 @@ def look(lanes: Iterable[Lane], known: Mapping[str, Seen]) -> dict[str, Seen]:
         if at is None or (seen is not None and seen.at == at):
             return seen
         try:
-            return Seen(at, status_of(owner[sid][0].read(sid)))
+            return Seen(at, status_of(owner[sid][0].transcript(sid)))
         except (OSError, ValueError, subprocess.SubprocessError):
             return seen or Seen(at, "running")
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         return {sid: s for sid, s in zip(owner, pool.map(one, owner), strict=True) if s}
-
-
-def by_activity(rows: Iterable[SessionRow], seen: Mapping[str, Seen]) -> list[SessionRow]:
-    """The rows of every harness in one order, the latest activity first, with what was *seen*
-    of the lane ones. A Remote Control session counts from the end of its last turn: an idle one
-    that reconnects has new events. One whose activity is not known is placed by its start."""
-    known = [replace(r, last_event_at=s.at, worker_status=s.status) if (s := seen.get(r.id)) else r
-             for r in rows]
-    return sorted(known, reverse=True, key=lambda r: _instant(
-        r.turn_ended_at or r.last_event_at or r.created_at))

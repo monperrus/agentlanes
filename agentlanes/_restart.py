@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import _tmux, _unattached
+from . import _tmux
 from ._hosts import Run, _run, on_host
 
 STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) \
@@ -155,7 +155,6 @@ class Fleet:
         self.here = here or socket.gethostname()
         self.last_cards: list[dict[str, Any]] = []  # the cards of the last census that ran
         self.hosts: set[str] = set()
-        self.unattached: dict[str, _unattached.Unattached] = {}  # live, not on Remote Control
         self.origins: dict[str, Origin] = self._load()
 
     def _load(self) -> dict[str, Origin]:
@@ -202,7 +201,6 @@ class Fleet:
         self.last_cards = cards
         self._remember_cards()
         self.hosts = {h for c in cards if (h := (c.get("x-fleet") or {}).get("host"))}
-        self.unattached = _unattached.from_cards(cards)
         found = origins_from_cards(cards)
         if any(self.origins.get(k) != v for k, v in found.items()):
             self.origins.update(found)
