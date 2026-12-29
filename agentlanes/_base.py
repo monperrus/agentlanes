@@ -74,7 +74,7 @@ class Lane:
     kind = ""  # the harness, as `SessionRow.harness`; or what several are reached over
     name = ""  # which lane, for people; `kind` when empty, as for a harness with one lane
     # interrupt, answer (permission prompts), press (a key in its pane), rename, archive (and
-    # restore), start (an archived session again), open (its web page)
+    # restore), start (an archived session again), open (its web page), attach (to Remote Control)
     can: frozenset[str] = frozenset()
 
     # --- the list: every lane has `has`, `rows` and `feed` ---------------------
@@ -128,6 +128,8 @@ class Lane:
         """Why this lane does not do *operation* to *sid*; "" when it does."""
         if operation in self.can:
             return ""
+        if operation == "attach":
+            return f"{self.kind} session: only a Claude one in the tmux lane goes to Remote Control"
         return f"{self.kind} session: " + (
             "no interrupt over this lane" if operation == "interrupt"
             else "this key is for Claude sessions only")
@@ -163,6 +165,14 @@ class Lane:
     def url(self, sid: str) -> str:
         """Its web page."""
         raise Refused(self.refusal(sid, "open"))
+
+    def attach(self, sid: str) -> str:
+        """Have *sid* connect to Remote Control; the row id it has there. Its row here stays until
+        `release`. Raises Refused, NotSent or one of FAILURES."""
+        raise Refused(self.refusal(sid, "attach"))
+
+    def release(self, sid: str) -> None:
+        """Another lane lists *sid* now: stop listing it here."""
 
     def stopped(self) -> list[SessionRow]:
         """Its live sessions that no process may run any more: to `diagnose`, then archive."""

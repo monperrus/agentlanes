@@ -301,6 +301,7 @@ class RemoteSessions(App[None]):
         Binding("e", "rename", "Rename"),
         Binding("s", "start", "Start archived"),
         Binding("o", "open_web", "Open web"),
+        Binding("c", "attach", "To Remote Control"),
         Binding("r", "refresh", "Refresh"),
         Binding("m", "focus_input", "Message", show=False),
         Binding("escape", "focus_list", "List", show=False),
@@ -325,6 +326,7 @@ class RemoteSessions(App[None]):
         self.agents = connect(http, creds, fleet=restarter, panes=panes, typer=typer,
                               platform=platform, accounts=accounts, history=history,
                               others=lanes or [])
+        self.attaching: set[str] = set()  # sessions being put on Remote Control
         self.starting: set[str] = set()  # sessions whose start is under way
         self.started: dict[str, datetime] = {}  # session → when it was last started
         # What the hosts of the disconnected sessions said: they are not listed, and
@@ -999,6 +1001,37 @@ class RemoteSessions(App[None]):
             self.started[sid] = datetime.now()
         self.notify(note[:400], severity="information" if ok else "error")
         self.action_refresh()
+
+    def action_attach(self) -> None:
+        """Put the highlighted session, which has only its tmux pane, on Remote Control."""
+        if (sid := self.current) and not self._refused("attach") and sid not in self.attaching:
+            self.attaching.add(sid)
+            self.notify("⏳ typing /rc into its pane")
+            self._to_remote_control(sid)
+
+    @work(thread=True, group="send")
+    def _to_remote_control(self, sid: str) -> None:
+        try:
+            new = self.agents.attach(sid)
+        except (NotSent, Refused) as err:
+            self._later(self._warn, str(err))
+        except FAILURES as err:
+            self._later(self._fail, err)
+        else:
+            self._later(self._attached, sid, new)
+        finally:
+            self.attaching.discard(sid)
+
+    def _attached(self, sid: str, new: str) -> None:
+        """Its row is the one on Remote Control now: go there with it."""
+        here = self.current == sid
+        self.drafts.setdefault(new, self.drafts.pop(sid, ""))
+        self._show_rows()
+        ids = [r.id for r in self.rows]
+        if here and new in ids:
+            self.query_one("#sessions", DataTable).move_cursor(row=ids.index(new))
+        self.notify("✅ on Remote Control")
+        self.refresh_panes()  # a message to it needs to know its pane
 
     def action_open_web(self) -> None:
         if self.current and not self._refused("open"):

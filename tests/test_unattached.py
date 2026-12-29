@@ -16,6 +16,7 @@ from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import Static
 
+from agentlanes import Agents, Refused, connect
 from agentlanes._restart import Fleet
 from agentlanes._tmux import Pane
 from agentlanes._unattached import Unattached, View, from_cards, look, row
@@ -49,6 +50,30 @@ def test_row_state_and_options() -> None:
     assert [row(u, v).state for v in (asks, View(True, status="busy"), View(True, status="idle"), None)
             ] == ["❓", "⚙️", "✅", "❔"]
     assert not row(u, asks).stopped and row(u, asks).host == "willow"
+
+
+@pytest.mark.parametrize(("screen", "dialog"), [
+    (" Trust this folder?\n ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel", True),
+    (f"{RULE}\n  Remote Control\n  ❯ Continue\n  enter to select · esc to close", True),
+    (f"{RULE}\n❯ \n{RULE}\n  bypass permissions on · esc to interrupt", False),
+    (f"press esc to cancel\n{RULE}\n❯ \n{RULE}\n  ? for shortcuts", False),
+])
+def test_a_dialog_without_numbers_is_one_too(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, screen: str, dialog: bool) -> None:
+    """LOOK itself, with a `tmux` that prints *screen*."""
+    (tmp_path / "screen").write_text(screen)
+    fake = tmp_path / "tmux"
+    fake.write_text(f"#!/bin/sh\ncat {tmp_path}/screen\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    start = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+    d = tmp_path / ".claude" / "sessions"
+    d.mkdir(parents=True)
+    (d / f"{os.getpid()}.json").write_text(json.dumps({"procStart": start, "sessionId": "f5186"}))
+    u = Unattached("pane-here-1", "t", "/r", os.getpid(), "f5186", Pane("here", "%0"), "")
+    seen = look(Fleet(cards=list, state=tmp_path / "o.json", here="here"), u)
+    assert seen.alive and bool(seen.dialog) is dialog
 
 
 # --- the script, on a real tmux server of its own ------------------------------------
@@ -198,3 +223,77 @@ async def test_a_host_that_fails_gives_the_message_back_and_says_why(
                                        for n in app._notifications))
         await pilot.pause(0.2)  # the popup is drawn
         assert app.query_one("#msg", MessageBox).text == "hello" and typed == []
+
+
+class Attaches(Host):
+    """Connects to Remote Control when `/rc` is typed; claude.ai lists it when *listed*."""
+
+    def __init__(self, tmp: Path, server: FakeServer, listed: bool = True) -> None:
+        super().__init__(tmp, {"screen": "❯"})
+        self.server, self.listed, self.typed = server, listed, []  # type: ignore[var-annotated]
+        self.rc = ""
+
+    def type(self, pane: Pane, text: str) -> None:
+        self.typed.append((pane, text))
+        self.rc = (self.server.add_session("tinydiamond", connection_status="connected")
+                   if self.listed else "cse_elsewhere")
+        self.view = {"screen": "❯", "bridge": self.rc.replace("cse_", "session_")}
+
+
+def attaching(server: FakeServer, fleet: Attaches) -> RemoteSessions:
+    return RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                          panes=fleet.census, restarter=fleet, typer=fleet.type)
+
+
+async def test_c_puts_it_on_remote_control_and_its_pane_row_goes(tmp_path: Path) -> None:
+    server = FakeServer()
+    fleet = Attaches(tmp_path, server)
+    app = attaching(server, fleet)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await until(pilot, lambda: app.current == "pane-willow-42" and app.shown is not None)
+        await pilot.press("c")
+        await until(pilot, lambda: bool(fleet.rc) and [r.id for r in app.rows] == [fleet.rc])
+        await until(pilot, lambda: app.current == fleet.rc)
+        assert fleet.typed == [(Pane("willow", "%94", "/tmp/s"), "/rc")]
+        assert app.agents.lane_name(fleet.rc) == "claude remote control"
+        await pilot.press("c")
+        await until(pilot, lambda: any("already" in str(n.message) for n in app._notifications))
+        assert len(fleet.typed) == 1
+
+
+def lanes_of(server: FakeServer, fleet: Attaches) -> Agents:
+    agents = connect(server.client(), lambda: Credentials(OAUTH, TRUSTED), fleet=fleet,
+                     panes=fleet.census, typer=fleet.type, others=[])
+    agents.census()
+    return agents
+
+
+def test_it_stays_listed_when_claude_ai_does_not_list_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    agents = lanes_of(server := FakeServer(), Attaches(tmp_path, server, listed=False))
+    with pytest.raises(Refused, match="no account known here"):
+        agents.attach("pane-willow-42")
+    assert [r.id for r in agents.rows()] == ["pane-willow-42"]
+
+
+def test_nothing_is_typed_into_a_dialog_nor_once_connected(tmp_path: Path) -> None:
+    fleet = Attaches(tmp_path, server := FakeServer())
+    agents = lanes_of(server, fleet)
+    fleet.view = {"screen": ASKS, "dialog": ASKS}
+    with pytest.raises(Refused, match="answer it first"):
+        agents.attach("pane-willow-42")
+    s = server.add_session("tinydiamond", connection_status="connected")
+    fleet.view = {"screen": "❯", "bridge": s.replace("cse_", "session_")}
+    assert agents.attach("pane-willow-42") == s and fleet.typed == []
+
+
+def test_a_session_that_does_not_connect_says_so(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentlanes._pane.ATTACH_WAIT", 0)
+    fleet = Attaches(tmp_path, server := FakeServer())
+    agents = lanes_of(server, fleet)
+    monkeypatch.setattr(agents.lane_of("pane-willow-42"), "typer", lambda pane, text: None)
+    with pytest.raises(Refused, match="not on Remote Control after"):
+        agents.attach("pane-willow-42")
+    assert [r.id for r in agents.rows()] == ["pane-willow-42"]

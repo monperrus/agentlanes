@@ -68,6 +68,11 @@ def look():
         if re.search(r"esc to (cancel|close|go back|exit)|enter to confirm", text, re.I) \
                 and re.search(r"^\W*1\. ", text, re.M):
             dialog = text
+    # one without numbers, as "Trust this folder?": its keys are the last line of the screen.
+    # Enter there picks the option marked, "No, exit" for that one
+    if not dialog and screen and re.search(
+            r"esc to (cancel|close|go back|exit)|enter to confirm", screen[-1], re.I):
+        dialog = "\n".join(parts[-1])
     return "\n".join(screen), dialog
 
 d = record()

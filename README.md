@@ -55,8 +55,9 @@ only that file's account.
   and the phone do not show them): the right side is then their tmux screen. When it asks
   something (❓), `y` picks option 1 if that is Yes, `n` presses Esc, and sending a number
   picks that option; nothing is pressed if the pane shows another prompt by then. Messages
-  are typed into the pane, `/remote-control` too, which attaches the session. Archive, rename
-  and open need Remote Control. Not listed with `--send-via api`, which runs no census.
+  are typed into the pane. Archive, rename and open need Remote Control: `c` types `/rc` into
+  the pane, waits until claude.ai lists the session, and only then drops the row of the pane.
+  Nothing is typed while the pane asks something. Not listed with `--send-via api`, which runs no census.
 - Left, bottom: the quota of each account, read every 5 min:
   `📊 robert2  5h  37% 2h30m  week  80% 1d4h` = how much of the 5-hour and weekly windows is
   used (green, yellow from 50%, red from 80%) and the time left until each resets. `?` = that
@@ -89,7 +90,7 @@ only that file's account.
 `PageUp`/`PageDown` scroll the transcript, from the list and the message box alike (new
 entries scroll into view only while you are at its end) · `i` interrupt ·
 `e` rename · `x` end its Claude Code process, then archive (or restore in the archived view) · `a` toggle archived view ·
-`o` open on claude.ai · `r` refresh · `q` quit ·
+`o` open on claude.ai · `c` put a session that has only its tmux pane on Remote Control · `r` refresh · `q` quit ·
 `F2` hide or show the bottom line, which lists the main keys that work where the focus is
 
 `x` ends the process on its host (SIGTERM, then SIGKILL after 15 s) before it archives: archiving
@@ -295,7 +296,7 @@ Every session is reached over a `Lane` (`_base.py`), and `Agents` knows no lane 
 | Lane | Sessions | Besides listing, reading and sending |
 |---|---|---|
 | `ClaudeLane` | Claude Code on Remote Control, over claude.ai | interrupt, answer prompts, rename, archive, start again, open |
-| `PaneLane` | Claude Code not on Remote Control, in its tmux pane | interrupt, answer prompts |
+| `PaneLane` | Claude Code not on Remote Control, in its tmux pane | interrupt, answer prompts, put on Remote Control |
 | `CodexLane` | Codex | |
 | `AgentknitLane` | agentknit | |
 | `AcpLane` | The agents of a [Harness Remote](https://github.com/giuliastro/harness-remote) daemon: agentknit, Claude Code… | interrupt, answer prompts, rename (not agentknit) |

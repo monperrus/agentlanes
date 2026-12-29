@@ -4,6 +4,7 @@ is of them. It is read as a screen, and typed into."""
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -13,6 +14,7 @@ from ._base import Lane, NotSent, Reading, Refused, Sent
 from ._hosts import why
 from ._model import Json, SessionRow
 
+ATTACH_WAIT = 20  # seconds /rc has to connect a session; it takes about 2
 LOOK_EVERY = 60  # seconds between looks at a pane nobody reads
 Typer = Callable[[_tmux.Pane, str], object]
 
@@ -32,13 +34,14 @@ def type_into_pane(typer: Typer, pane: _tmux.Pane, text: str, reading: Reading |
 class PaneLane(Lane):
     kind = "claude"
     name = "claude tmux pane"
-    can = frozenset({"interrupt", "answer", "press"})  # it answers by keys, not by `answer`
+    can = frozenset({"interrupt", "answer", "press", "attach"})  # it answers by keys, not by `answer`
 
     def __init__(self, fleet: _restart.Fleet | None, typer: Typer = _tmux.type_into) -> None:
         self.fleet, self.typer = fleet, typer
         self.found: dict[str, _unattached.Unattached] = {}
         self.views: dict[str, _unattached.View] = {}  # what each pane showed when last looked at
         self.looked: dict[str, datetime] = {}
+        self.held: set[str] = set()  # listed here until another lane has them
 
     def has(self, sid: str) -> bool:
         return sid in self.found
@@ -46,7 +49,7 @@ class PaneLane(Lane):
     def rows(self, archived: bool = False) -> list[SessionRow]:
         return [] if archived else [
             _unattached.row(u, v) for u in self.found.values()
-            if not ((v := self.views.get(u.id)) and v.gone)]
+            if not ((v := self.views.get(u.id)) and v.gone and not (v.alive and u.id in self.held))]
 
     def feed(self, cards: list[Json], confirmed: bool = True,
              panes: Mapping[str, _tmux.Pane] | None = None) -> None:
@@ -110,6 +113,33 @@ class PaneLane(Lane):
         if seen is None:
             raise Refused("nothing pressed: its pane was not looked at yet")
         return self._look(sid, seen, key)
+
+    def attach(self, sid: str) -> str:
+        """Type `/rc` into its pane, unless something is asked there, and wait until Claude Code
+        says that it is connected."""
+        view = self._look(sid).view
+        self.held.add(sid)
+        try:
+            if view is not None and not view.bridge:  # there, /rc opens a menu to disconnect it
+                if view.dialog or not view.alive:
+                    raise Refused("its pane asks something: answer it first" if view.alive
+                                  else "it ended")
+                type_into_pane(self.typer, self.found[sid].pane, "/rc")
+                end = time.monotonic() + ATTACH_WAIT
+                while (view := self._look(sid).view) and not view.bridge:
+                    if time.monotonic() > end:
+                        raise Refused(f"/rc typed, but it is not on Remote Control after "
+                                      f"{ATTACH_WAIT} s: its screen may say why")
+                    time.sleep(1)
+        except BaseException:
+            self.held.discard(sid)
+            raise
+        assert view is not None
+        return "cse_" + view.bridge.removeprefix("session_")
+
+    def release(self, sid: str) -> None:
+        self.held.discard(sid)
+        self.found = {k: u for k, u in self.found.items() if k != sid}
 
     def interrupt(self, sid: str) -> None:
         if (seen := self.views.get(sid)) is not None and seen.dialog:

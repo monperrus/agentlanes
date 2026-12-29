@@ -29,7 +29,7 @@ PANE_CARD = {
     "name": "stuck", "supportedInterfaces": [{"url": "tmux://ash/tmp/s?pane=%2594"}],
     "x-fleet": {"harness": "claude", "host": "ash", "pid": 42, "session": "f11e"}}
 SCREEN = {"alive": True, "screen": "earlier", "dialog": "", "status": "idle"}
-OPERATIONS = {"interrupt", "answer", "press", "rename", "archive", "start", "open"}
+OPERATIONS = {"interrupt", "answer", "press", "rename", "archive", "start", "open", "attach"}
 
 
 class Hosts(Host):

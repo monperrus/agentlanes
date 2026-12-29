@@ -7,6 +7,7 @@ threads. It returns what it found or raises, and says nothing to the user itself
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 
@@ -129,6 +130,21 @@ class Agents:
             return lane.send(sid, text)
         except FAILURES as err:
             raise NotSent(f"{lane.kind}: {explain(err)}") from err
+
+    def attach(self, sid: str) -> str:
+        """Put *sid*, which only a tmux pane reaches, on Remote Control; its row id there. Its old
+        row goes once the new one is listed, and stays otherwise. Raises Refused, NotSent or one
+        of FAILURES."""
+        lane = self._lane(sid)
+        new, failed = lane.attach(sid), ""
+        for wait in (0, 1, 2, 4, 8):
+            time.sleep(wait)
+            failed = "; ".join(self.refresh()) or failed
+            if any(r.id == new for r in self.rows()):
+                lane.release(sid)
+                return new
+        raise Refused("it is on Remote Control, but no account known here lists it"
+                      + (f": {failed}" if failed else ""))
 
     def interrupt(self, sid: str) -> None:
         self._lane(sid).interrupt(sid)

@@ -225,6 +225,11 @@ class ClaudeLane(Lane):
 
     # --- acting ----------------------------------------------------------------
 
+    def refusal(self, sid: str, operation: str) -> str:
+        if operation == "attach":
+            return "this session is on Remote Control already"
+        return super().refusal(sid, operation)
+
     def needs_census(self, sid: str) -> bool:
         return self.types and sid not in self.panes
 
