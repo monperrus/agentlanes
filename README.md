@@ -287,6 +287,11 @@ daemon, `--acp ""` for none. Its password is read from the keyring (service
 `y` and `n` answer permission prompts, `e` renames (not agentknit). The first message to one waits
 for the first census, about 30 s: until then another process may be running the session.
 
+`/exit` (or `/quit`) leaves a session of this lane: it stops the turn, if one runs, and takes the
+session off the list until something uses it again. The conversation is kept, and
+`remote-agent AGENT/ID` goes on with it. The agent's process is not ended at once: the daemon closes that of an idle
+Claude session after 30 min. Other slash commands go to the agent as they are.
+
 The daemon knows every session its agents have on disk. Listed are those at work or waiting for
 you, and those used in the last 24 h, unless another lane serves them: a Claude session on Remote
 Control keeps its one row there. Highlighting a Claude session of this lane makes the daemon load

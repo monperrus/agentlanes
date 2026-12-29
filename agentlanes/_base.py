@@ -51,6 +51,7 @@ class Sent:
     echoed: bool = True  # the session's transcript will show it
     dialog: str = ""  # the screen of the dialog that a slash command opened, closed since
     reading: Reading | None = None  # what the session showed just before
+    left: bool = False  # it was a command to leave the session, which is no longer listed
 
 
 class NotSent(Exception):

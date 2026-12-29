@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -12,8 +13,8 @@ from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import Static
 
 from agentlanes import AcpLane, NotSent, Permission, Refused, allow, deny
-from agentlanes._acp import RECENT, transcript
-from ccrtui._app import RemoteSessions
+from agentlanes._acp import LEFT_GRACE, RECENT, transcript
+from ccrtui._app import MessageBox, RemoteSessions
 
 from .test_lanes import until
 
@@ -246,6 +247,80 @@ def test_a_message_without_an_answer_may_have_been_sent() -> None:
     with pytest.raises(NotSent) as err:
         lane.send(SID, "x")
     assert err.value.maybe
+
+
+@pytest.mark.parametrize("command", ["/exit", "/quit"])
+@pytest.mark.parametrize("busy", [True, False])
+def test_exit_leaves_the_session_and_is_no_prompt(command: str, busy: bool) -> None:
+    daemon = FakeDaemon()
+    lane = daemon.lane()
+    lane.refresh_activity()
+    daemon.busy(busy)  # since the last look
+    sent = lane.send(SID, command)
+    assert sent.left and not sent.echoed
+    assert not lane.has(SID) and lane.rows() == []
+    done = [(m, p.rpartition("/")[2]) for m, p, _ in daemon.calls if m != "GET"]
+    assert done == ([("POST", "abort")] if busy else []), "nothing is prompted or deleted"
+    assert listed(lane) == {}, "the turn may still be ending"
+
+
+def test_a_session_left_is_listed_again_once_used_or_still_at_work() -> None:
+    daemon = FakeDaemon()
+    lane = daemon.lane()
+    lane.refresh_activity()
+    lane.send(SID, "/exit")
+    used = daemon.sessions["agentknit"][0]["time"]
+    used["updated"] = (NOW + LEFT_GRACE) * 1000
+    assert listed(lane) == {}
+    used["updated"] += 1000
+    assert listed(lane) == {SID: "✅"}
+    used["updated"] = NOW * 1000
+    daemon.busy()
+    lane.clock = lambda: NOW + LEFT_GRACE + 1
+    assert listed(lane) == {SID: "⚙️"}
+
+
+def test_a_session_left_stays_so_at_the_next_start(tmp_path: Path) -> None:
+    daemon, state = FakeDaemon(), tmp_path / "new" / "left.json"
+
+    def lane() -> AcpLane:
+        return AcpLane("https://t.example", lambda _: daemon.password,
+                       httpx.MockTransport(daemon.answer), clock=lambda: NOW, state=state)
+    first = lane()
+    first.refresh_activity()
+    first.send(SID, "/exit")
+    assert listed(lane()) == {}
+    state.write_text("[broken")
+    assert listed(lane()) == {SID: "✅"}
+
+
+def test_an_exit_that_fails_leaves_the_session_listed() -> None:
+    daemon = FakeDaemon()
+    lane = daemon.lane()
+    lane.refresh_activity()
+    daemon.down = {"agentknit"}
+    with pytest.raises(OSError, match="adapter gone"):
+        lane.send(SID, "/exit")
+    assert lane.has(SID)
+
+
+async def test_exit_in_the_tui_drops_the_row_and_what_you_type_next_reaches_nobody() -> None:
+    daemon = FakeDaemon()
+    daemon.sessions["claude"] = [session("c1", "other")]
+    app = RemoteSessions(FakeServer().client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         lanes=[daemon.lane()])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: SID in [r.id for r in app.rows])
+        await until(pilot, lambda: app.current is not None)
+        while app.current != SID:
+            await pilot.press("down")
+            await pilot.pause()
+        await pilot.press("m", *"/exit", "enter")
+        await until(pilot, lambda: SID not in [r.id for r in app.rows])
+        assert not isinstance(app.focused, MessageBox)
+        assert any("left pilot" in n.message for n in app._notifications)
+        assert not app.outbox.get(SID)
+        assert not [p for _, p, _ in daemon.calls if p.endswith("prompt_async")]
 
 
 async def test_the_tui_lists_reads_and_sends_over_it() -> None:

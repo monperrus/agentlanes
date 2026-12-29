@@ -19,7 +19,8 @@ from ._pane import PaneLane, Typer
 
 def lanes(run: Run, here: str, acp: str = _acp.URL) -> list[Lane]:
     """The lanes besides the two to Claude Code. *acp*: the Harness Remote daemon; "" for none."""
-    return [CodexLane(run, here), AgentknitLane(run, here), *([_acp.AcpLane(acp)] if acp else [])]
+    return [CodexLane(run, here), AgentknitLane(run, here),
+            *([_acp.AcpLane(acp, state=_restart.STATE.with_name("acp-left.json"))] if acp else [])]
 
 
 def connect(http: httpx.Client, creds: CredentialsSource, *, fleet: _restart.Fleet | None = None,

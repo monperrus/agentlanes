@@ -181,7 +181,12 @@ authentication. Below `/v1/agents/<agent>`:
 | interrupt | `POST /session/ID/abort` |
 | answer | `POST /permission/ID/reply` `{"reply": "once"\|"reject"}` |
 | rename | `PATCH /session/ID` `{"title": TITLE}` |
+| leave (`/exit`, `/quit`) | `GET /session/status`, then `POST /session/ID/abort` if a turn runs |
 
+- `/exit` is never sent as a prompt. The API has no request that only ends a session: `DELETE
+  /session/ID` also hides it from every client of the daemon for good, so it is not used. The lane keeps when you left
+  the session, in `~/.local/state/ccremote-tui/acp-left.json`, and lists it again when it was used
+  over 60 s later than that.
 - `GET /v1/machine` names the agents. Listing the sessions of one that does not run starts it, so
   only agentknit and Claude Code are asked then; the others are listed while they run.
 - The daemon does not mark the end of a turn: it is before each message of yours, and at the end

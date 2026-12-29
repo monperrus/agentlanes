@@ -10,6 +10,7 @@ Reading a session makes the daemon load it, which for Claude Code starts a proce
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -35,6 +36,8 @@ USER = "harness"
 AGENTS = ("agentknit", "claude")
 RECENT = 24 * 3600  # seconds an idle session stays listed after its last use
 PAGE = 50  # messages per read
+LEAVE = ("/exit", "/quit")  # handled here: to an agent behind ACP they are a prompt like another
+LEFT_GRACE = 60  # seconds after leaving a session in which its last turn may still be ending
 ELSEWHERE = (RC_SCHEME, "tmux://", CODEX_QUEUE_SCHEME, CONTROL_SCHEME)  # what the other lanes use
 
 
@@ -151,7 +154,8 @@ class AcpLane(Lane):
 
     def __init__(self, url: str = URL, password: Callable[[str], str] = saved_password,
                  transport: httpx.BaseTransport | None = None,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, state: Path | None = None) -> None:
+        """*state*: the file that keeps which sessions were left, for the next start."""
         self.daemon, self.password, self.clock = url, password, clock
         self.http = httpx.Client(base_url=url, transport=transport, timeout=15)
         self.host = _host(url)
@@ -163,6 +167,8 @@ class AcpLane(Lane):
         self.ended: dict[str, str] = {}  # row id → how its last turn ended, as `status_of`
         self.known: dict[str, dict[str, Json]] = {}  # row id → message id → message
         self.renames: dict[str, bool] = {}  # agent → whether it renames sessions
+        self.state = state
+        self.left = self._load_left()  # row id → when you left it, epoch seconds
         self.failed: list[str] = []
         self.said: list[str] = []
 
@@ -192,8 +198,42 @@ class AcpLane(Lane):
     def _listed(self) -> dict[str, Session]:
         since = self.clock() - RECENT
         return {sid: s for sid, s in list(self.sessions.items())
-                if s.id not in self.elsewhere
+                if s.id not in self.elsewhere and not self._is_left(s)
                 and (s.busy or sid in self.waiting or s.used >= since)}
+
+    def _is_left(self, s: Session) -> bool:
+        """Whether you left *s* and nothing has used it since."""
+        if (at := self.left.get(s.row_id)) is None:
+            return False
+        used = self.clock() if s.busy or self.waiting.get(s.row_id) else s.used
+        return used <= at + LEFT_GRACE
+
+    def _load_left(self) -> dict[str, float]:
+        try:
+            kept = json.loads(self.state.read_text()) if self.state is not None else {}
+            return {str(k): float(at) for k, at in kept.items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def _leave(self, s: Session) -> None:
+        """Stop the turn of *s*, if one runs, and list it no more until it is used again. The daemon
+        has no request that only ends a session: its DELETE also hides it for good."""
+        status = self._call("GET", f"/v1/agents/{quote(s.agent, safe='')}/session/status")
+        if _busy(status.get(s.id)) or self.waiting.get(s.row_id):
+            self.interrupt(s.row_id)
+        now = self.clock()
+        # one left longer ago than RECENT is not listed anyway
+        self.left = {k: at for k, at in self.left.items() if at >= now - RECENT} | {s.row_id: now}
+        self.waiting = {k: p for k, p in self.waiting.items() if k != s.row_id}
+        self.sessions = self.sessions | {s.row_id: replace(s, busy=False)}
+        if self.state is not None:
+            try:
+                self.state.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.state.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self.left))
+                tmp.replace(self.state)
+            except OSError:
+                pass  # it is listed again at the next start
 
     def has(self, sid: str) -> bool:
         return sid in self._listed()
@@ -318,6 +358,9 @@ class AcpLane(Lane):
         if not self.has(sid):
             raise NotSent("another lane serves this session: send to its other row")
         s = self._session(sid)
+        if text.strip() in LEAVE:
+            self._leave(s)
+            return Sent(echoed=False, left=True)
         try:
             self._call("POST", f"{s.path}/prompt_async", timeout=60,
                        body={"parts": [{"type": "text", "text": text}]})

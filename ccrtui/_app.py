@@ -804,9 +804,21 @@ class RemoteSessions(App[None]):
             return
         if not sent.echoed:
             self._later(self._drop_sent, sid, text)
+        if sent.left:
+            self._later(self._left, sid)
+            return
         if sent.dialog.strip():
             self._later(self._show_dialog, text, sent.dialog)
         self._later(self._poll_soon, sid)
+
+    def _left(self, sid: str) -> None:
+        """You left *sid*: its row goes. Back to the list first, or what you type next would reach
+        the session that takes its place."""
+        if self._typing_to(sid):
+            self.action_focus_list()
+        title = r.title if (r := self._row(sid)) is not None else sid
+        self._show_rows()
+        self.notify(f"👋 left {title}: listed again once it is used again")
 
     def _show_dialog(self, command: str, screen: str) -> None:
         """What the dialog *command* opened in the pane showed, before it was closed."""
