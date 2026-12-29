@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccrtui import _bridge, _ssh
+from agentlanes import _bridge, _ssh
 
 
 @pytest.fixture(autouse=True)

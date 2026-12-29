@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from ccrtui import _ssh
-from ccrtui._restart import on_host
-from ccrtui._tmux import Pane, type_argv
+from agentlanes import _ssh
+from agentlanes._hosts import on_host
+from agentlanes._tmux import Pane, type_argv
 
 
 @pytest.mark.parametrize(("config", "expected"), [

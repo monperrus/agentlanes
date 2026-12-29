@@ -1,6 +1,6 @@
 """Live sessions that are not on Remote Control: claude.ai does not know them, so the list
 would miss them, among them a session that waits on a permission prompt and cannot be
-attached for that very reason. The fleet census finds them; their tmux pane is what the TUI
+attached for that very reason. The fleet census finds them; their tmux pane is what a client
 shows of them, and where it types.
 
 LOOK runs with python3 on the host (over ssh unless it is this one). It prints the screen
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from . import _bridge, _restart, _tmux
+from . import _bridge, _hosts, _tmux
 from ._model import SessionRow
 
 PREFIX = "pane-"  # row id: pane-<host>-<pid>, where a Remote Control session has cse_…
@@ -137,7 +137,7 @@ def from_cards(cards: list[dict[str, Any]]) -> dict[str, Unattached]:
     return out
 
 
-def look(fleet: _restart.Fleet, u: Unattached, seen: View | None = None, key: str = "") -> View:
+def look(fleet: _hosts.Reach, u: Unattached, seen: View | None = None, key: str = "") -> View:
     """Ask the host for the pane's screen; with *key*, press it first if the pane still
     shows the dialog of *seen*. Raises OSError, SubprocessError or ValueError."""
     digest = hashlib.sha1((seen.dialog if seen else "").encode()).hexdigest()
@@ -148,7 +148,7 @@ def look(fleet: _restart.Fleet, u: Unattached, seen: View | None = None, key: st
     args = [str(u.pid), u.session, u.pane.pane, u.pane.socket]
     if key:
         args += [digest, key]
-    said = json.loads(fleet.run(_restart.on_host(
+    said = json.loads(fleet.run(_hosts.on_host(
         u.pane.host, shlex.join(["python3", "-c", LOOK, *args]), fleet.here)))
     return View(**said)
 

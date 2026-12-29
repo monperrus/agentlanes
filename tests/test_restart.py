@@ -10,19 +10,19 @@ from typing import Any
 
 import pytest
 
-from ccrtui._restart import (
+from agentlanes._hosts import on_host
+from agentlanes._restart import (
     WRONG_ACCOUNT,
     Fleet,
     Origin,
     config_of,
     find_script,
-    on_host,
     origins_from_cards,
     parse_found,
     start_script,
     tmux_name,
 )
-from ccrtui._tmux import Pane
+from agentlanes._tmux import Pane
 
 CSE = "cse_01Example00000000000000A"
 

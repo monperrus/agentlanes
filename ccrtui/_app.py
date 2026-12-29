@@ -9,13 +9,10 @@ import re
 import subprocess
 import webbrowser
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Self, cast
 
 import httpx
-from ccremote import ApiError, Credentials, CredentialsSource, _api, web_url
 from rich.console import RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
@@ -32,37 +29,39 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import DataTable, Footer, Input, Label, RichLog, Static, TextArea
 
-from . import _bridge, _diagnose, _lanes, _quota, _restart, _terminate, _tmux, _unattached, _unwrap
-from ._accounts import Account
-from ._model import (
-    MAY_ASK,
-    NEEDS_YOU,
+from agentlanes import (
+    API_FAILURES,
+    FAILURES,
+    Account,
+    Agents,
+    CredentialsSource,
+    Diagnosis,
     Entry,
-    Json,
+    Fleet,
+    Lane,
+    NotSent,
+    NotStarted,
+    NotTerminated,
+    Pane,
     Permission,
     SessionRow,
-    age,
+    View,
     allow,
     answer_for,
-    asks_you,
     deny,
-    footer,
-    last_assistant_text,
+    explain,
     render_event,
-    select_sessions,
     seq,
     track_permission,
+    type_into,
 )
 
-# Finding an idle session's last message: the first page, the next ones, and how many. The
-# later pages are large because hundreds of `init` events may follow the message.
-ASK_EVENTS, ASK_EVENTS_MORE, ASK_PAGES = 20, 500, 10
+from . import _quota, _unwrap
+from ._format import age, footer
+
 DIALOG_LINES = 25  # last lines of a closed slash-command dialog shown
 SENT_POLLS = (0.0, 1.0, 2.0, 4.0, 8.0)  # seconds after a send to read the transcript again
 POLL_EVENTS = 50  # newest events fetched per poll of the open session
-# Opening a session reads older pages while its events show fewer than FILL_ENTRIES
-# transcript entries: a worker that reconnects often leaves pages of `init` events only
-FILL_ENTRIES, FILL_PAGES = 10, 20
 DIAGNOSE_EVERY = 300  # seconds before a disconnected session's host is asked about it again
 START_GRACE = 180  # seconds a session just started has to connect before it may be archived
 PANES_EVERY = 300  # seconds between fleet censuses (one takes ~30 s) mapping sessions to panes
@@ -104,14 +103,6 @@ def render_entry(e: Entry) -> RenderableType:
     prefix, style = styles.get(e.kind, ("", ""))
     body = "" if e.kind == "turn" else e.text
     return Text(prefix, style=style) + Text(body, style="" if e.kind in ("you", "peer") else style)
-
-
-@dataclass(frozen=True)
-class Asked:
-    """What an idle session's last message was found to ask."""
-    at: str  # the session's last_event_at when it was read
-    seq: int  # newest event read
-    asking: bool
 
 
 class Transcript(RichLog):
@@ -327,46 +318,26 @@ class RemoteSessions(App[None]):
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, interval: float = 5.0,
                  history: int = 100, platform: str = "web_claude_ai",
-                 panes: Callable[[], dict[str, _tmux.Pane]] | None = None,
-                 typer: Callable[[_tmux.Pane, str], object] = _tmux.type_into,
-                 restarter: _restart.Fleet | None = None,
+                 panes: Callable[[], dict[str, Pane]] | None = None,
+                 typer: Callable[[Pane, str], object] = type_into,
+                 restarter: Fleet | None = None,
                  accounts: Callable[[list[Account]], list[Account]] | None = None,
-                 lanes: list[_lanes.Lane] | None = None) -> None:
+                 lanes: list[Lane] | None = None) -> None:
         super().__init__()
-        # Other harnesses (Codex, agentknit), each on its own lane: listed beside the Claude
-        # sessions, read from the file it writes, sent to over what it speaks (`_lanes`).
-        # They list from the cards of each census (`_found_unattached`), never one of their own.
-        self.lanes = lanes or []
-        self.lane_seen: dict[str, _lanes.Seen] = {}  # lane row id → what its transcript showed
-        # Every account's sessions are listed; each session is driven with its account's
-        # credentials. *creds* serves until *accounts* (discovery, rerun after each census,
-        # given the accounts known so far) finds any; without it, *creds* is the only account.
-        self.find_accounts = accounts
-        self.accounts: list[Account] = [Account("", "", "", "", creds)]
-        self.account_of: dict[str, Account] = {}  # session id → its account
-        self.account_errors: dict[str, str] = {}  # account uuid → error last shown
-        self.quotas: dict[str, _quota.Quota] = {}  # account uuid → its quota when last read
-        # Reaches the hosts: starts an archived session again (`s`), ends a process (`x`)
-        self.restarter = restarter
-        self.starting: set[str] = set()  # sessions whose start is under way
+        # The sessions, how each is reached, and what is known of them. Here: what is shown,
+        # and when to ask again.
+        self.agents = Agents(http, creds, platform=platform, panes=panes, typer=typer,
+                             fleet=restarter, accounts=accounts, lanes=lanes)
         self.started: dict[str, datetime] = {}  # session → when it was last started
         # What the hosts of the disconnected sessions said: they are not listed, and
         # archived once their host says that no process runs them
-        self.diagnoses: dict[str, _diagnose.Diagnosis] = {}
+        self.diagnoses: dict[str, Diagnosis] = {}
         self.diagnosing: set[str] = set()
-        # Messages you type go into the session's tmux pane when *panes* is given (it maps
-        # cse_ ids to panes, e.g. `_tmux.census`), else over the API on the phone's lane.
-        self.find_panes, self.typer = panes, typer
         self.desktop_clipboard: Callable[[str], bool] = desktop_clipboard
-        self.panes: dict[str, _tmux.Pane] = {}
-        # Live sessions not on Remote Control, and what their panes showed when last looked at
-        self.unattached: dict[str, _unattached.Unattached] = {}
-        self.views: dict[str, _unattached.View] = {}
+        # Looks at the panes of the sessions not on Remote Control
         self.looked: dict[str, datetime] = {}
         self.looking: set[str] = set()
         self.look_errors: dict[str, str] = {}
-        self.platform = platform  # anthropic-client-platform: Claude Code takes us for a person
-        self.http = http
         self.interval, self.history = interval, history
         self.show_archived = False
         self.rows: list[SessionRow] = []
@@ -376,7 +347,6 @@ class RemoteSessions(App[None]):
         self.last_seq = 0
         self.pending: dict[str, Permission] = {}  # open can_use_tool requests of `current`
         self.tools: dict[str, str] = {}  # tool_use id → tool name, in `current`'s transcript
-        self.asks: dict[str, Asked] = {}  # session in a MAY_ASK bucket → its last message
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -399,21 +369,19 @@ class RemoteSessions(App[None]):
     def on_mount(self) -> None:
         t = self.query_one("#sessions", DataTable)
         t.add_columns("", "title\ntype · where", "idle\nage")
-        if self.restarter is not None and (cards := self.restarter.remembered_cards()):
-            for lane in self.lanes:  # until the census is done
-                lane.feed(cards, confirmed=False)
+        if self.agents.remember():  # until the census is done
             self._show_rows([])
         self.action_refresh()
         self.refresh_quotas()
         self.set_interval(QUOTA_EVERY, self.refresh_quotas)
         self.set_interval(60, self._show_quotas)  # the time left until each reset
-        if self.find_accounts is not None:
+        if self.agents.find_accounts is not None:
             self.refresh_accounts()
         self.set_interval(self.interval, self.poll)
-        if self.find_panes is not None:
+        if self.agents.find_panes is not None:
             self.refresh_panes()
             self.set_interval(PANES_EVERY, self.refresh_panes)
-        if self.lanes:
+        if self.agents.lanes:
             self.refresh_activity()
             self.set_interval(ACTIVITY_EVERY, self.refresh_activity)
 
@@ -456,133 +424,46 @@ class RemoteSessions(App[None]):
         super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
 
     def _fail(self, err: Exception) -> None:
-        msg = f"{err.status} {err.reason or ''}" if isinstance(err, ApiError) else _restart.why(err)
-        self.notify(f"❌ {msg}"[:300], severity="error")
-
-    def _creds(self, sid: str) -> Credentials:
-        """Credentials of the account *sid* belongs to."""
-        return (self.account_of.get(sid) or self.accounts[0]).creds()
+        self.notify(f"❌ {explain(err)}"[:300], severity="error")
 
     @work(thread=True, exclusive=True, group="accounts")
     def refresh_accounts(self) -> None:
-        assert self.find_accounts is not None
         try:
-            found = self.find_accounts(self.accounts)
+            changed = self.agents.refresh_accounts()
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             self._later(self._fail, err)
             return
-        if found and found != self.accounts:
-            self.accounts = found
+        if changed:
             self._later(self.action_refresh)
             self._later(self.refresh_quotas)
 
     @work(thread=True, exclusive=True, group="quota")
     def refresh_quotas(self) -> None:
         """Read every account's quota. A failure shows in the account's line, no popup."""
-        for acct in list(self.accounts):
-            try:
-                quota = _quota.fetch(self.http, acct.creds())
-            except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
-                    subprocess.SubprocessError) as err:
-                msg = (f"{err.status} {err.reason or ''}".strip() if isinstance(err, ApiError)
-                       else str(err) or type(err).__name__)
-                quota = _quota.failed(self.quotas.get(acct.uuid), msg)
-            self.quotas[acct.uuid] = quota
+        for acct in list(self.agents.accounts):
+            self.agents.read_quota(acct)
             self._later(self._show_quotas)
 
     def _show_quotas(self) -> None:
-        several = len(self.accounts) > 1
+        accounts, quotas = self.agents.accounts, self.agents.quotas
         self.query_one("#quota", Static).update(_quota.render(
-            [(a.label if several else "", self.quotas[a.uuid]) for a in self.accounts
-             if a.uuid in self.quotas]))
+            [(a.label if len(accounts) > 1 else "", quotas[a.uuid]) for a in accounts
+             if a.uuid in quotas]))
 
     @work(thread=True, exclusive=True, group="list")
     def action_refresh(self) -> None:
-        """List every account's sessions. An account that fails is said once (until its
-        error changes); the others still list."""
-        raw: list[Json] = []
-        owners: dict[str, Account] = {}
-        several = len(self.accounts) > 1
-        listed = 0
-        for acct in list(self.accounts):
-            try:
-                mine = _api.list_sessions(self.http, acct.creds())
-            except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
-                    subprocess.SubprocessError) as err:
-                msg = (f"{err.status} {err.reason or ''}" if isinstance(err, ApiError)
-                       else str(err) or type(err).__name__)
-                if self.account_errors.get(acct.uuid) != msg:
-                    self.account_errors[acct.uuid] = msg
-                    who = f"{acct.label} ({acct.where}): " if acct.uuid else ""
-                    self._later(self._fail, RuntimeError(f"{who}{msg}"))
-                continue
-            self.account_errors.pop(acct.uuid, None)
-            listed += 1
-            for d in mine:
-                owners[d["id"]] = acct
-                raw.append({**d, "x_account": acct.label if several else "",
-                            "x_host": self._host_of(d["id"])})
-        if not listed:
-            return
-        self.account_of = owners
-        live = select_sessions(raw, asking=self._asking(raw))
-        self._later(self._show_rows, select_sessions(raw, show_archived=True)
-                    if self.show_archived else live)
-        self._later(self._sweep, [r for r in live if r.stopped])
-
-    def _host_of(self, sid: str) -> str:
-        """The host *sid* runs on (its pane in the last census), else last ran on."""
-        if pane := self.panes.get(sid):
-            return pane.host
-        origin = self.restarter.origins.get(sid) if self.restarter is not None else None
-        return origin.host if origin else ""
-
-    def _asking(self, raw: list[Json]) -> set[str]:
-        """Ids of the sessions in a `MAY_ASK` bucket that ask you something (`asks_you`).
-        Reads a session's events only when it has new ones since the previous poll."""
-        idle = [d for d in raw if d.get("status_bucket") in MAY_ASK
-                and d.get("status") != "archived" and d.get("connection_status") == "connected"]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            return {d["id"] for d, asking in zip(idle, pool.map(self._asks, idle), strict=True)
-                    if asking}
-
-    def _asks(self, d: Json) -> bool:
-        sid, at = d["id"], d.get("last_event_at") or ""
-        known = self.asks.get(sid, Asked("", -1, False))
-        if known.at != at or not at:
-            try:
-                known = self.asks[sid] = self._read_asked(sid, at, known)
-            except (ApiError, httpx.HTTPError):
-                return False  # retried next poll
-        if d["status_bucket"] != "review_ready":  # done: an id there may be a settled question
-            return known.asking
-        pts = (d.get("external_metadata") or {}).get("post_turn_summary") or {}
-        return known.asking or asks_you("", pts.get("needs_action"), d.get("status_line"))
-
-    def _read_asked(self, sid: str, at: str, known: Asked) -> Asked:
-        """Read *sid*'s events, newest first, back to its last message or to what *known*
-        already covers. An idle session that reconnects adds an `init` event each time, so
-        hundreds of them can follow the message."""
-        newest, cursor, limit = known.seq, None, ASK_EVENTS
-        for _ in range(ASK_PAGES):
-            page, cursor = _api.events_page(self.http, self._creds(sid), sid, limit, "desc",
-                                            cursor)
-            newest = max([newest, *map(seq, page)])
-            if text := last_assistant_text([e for e in page if seq(e) > known.seq]):
-                return Asked(at, newest, asks_you(text))
-            if cursor is None or any(seq(e) <= known.seq for e in page):
-                break
-            limit = ASK_EVENTS_MORE
-        return Asked(at, newest, known.asking)
+        """List every account's sessions again."""
+        found = self.agents.refresh()
+        for why in found.errors:
+            self._later(self._fail, RuntimeError(why))
+        if found.ok:
+            self._later(self._show_rows, found.archived if self.show_archived else found.live)
+            self._later(self._sweep, [r for r in found.live if r.stopped])
 
     def _show_rows(self, rows: list[SessionRow]) -> None:
         rows = [r for r in rows if not r.stopped or self._typing_to(r.id)]
         if not self.show_archived:
-            rows = [_unattached.row(u, v) for u in self.unattached.values()
-                    if not ((v := self.views.get(u.id)) and v.gone)] + rows
-            rows = _lanes.by_activity([r for lane in self.lanes for r in lane.rows()] + rows,
-                                      self.lane_seen)
-            rows.sort(key=lambda r: r.state != NEEDS_YOU)  # stable: each part keeps its order
+            rows = self.agents.rows(rows)
         t = self.query_one("#sessions", DataTable)
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
@@ -627,7 +508,7 @@ class RemoteSessions(App[None]):
         self.diagnoses = {k: v for k, v in self.diagnoses.items() if k in ids}
         now = datetime.now()
         for r in stopped:
-            if (self.restarter is None or r.id in self.diagnosing or r.id in self.starting
+            if (self.agents.fleet is None or r.id in self.diagnosing or r.id in self.agents.starting
                     or self._typing_to(r.id)):
                 continue
             at = self.started.get(r.id)
@@ -649,8 +530,8 @@ class RemoteSessions(App[None]):
             info.update("")
             return
         status = r.worker_status or "?"
-        acct = self.account_of.get(r.id)
-        whose = f"{acct.label} on {acct.where}  " if acct and len(self.accounts) > 1 else ""
+        acct = self.agents.account_of.get(r.id)
+        whose = f"{acct.label} on {acct.where}  " if acct and len(self.agents.accounts) > 1 else ""
         info.update(Text.assemble((f"{self._mark(r)} {r.title}", "bold"), f"  {r.id}  {status}  ",
                                   (whose, "dim"), (r.summary, "italic")))
 
@@ -659,21 +540,14 @@ class RemoteSessions(App[None]):
 
     @work(thread=True, group="diagnose")
     def _archive_if_gone(self, r: SessionRow) -> None:
-        assert self.restarter is not None
-        diag, archived = _diagnose.diagnose(self.restarter, r.id), False
-        try:
-            if diag.gone:  # still disconnected? the answer may have taken a minute
-                creds = self._creds(r.id)
-                now = _api.get_session(self.http, creds, r.id)
-                if now.get("connection_status") != "connected" and r.id not in self.starting:
-                    _api.archive_session(self.http, creds, r.id)
-                    archived = True
-        except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
-                subprocess.SubprocessError) as err:
+        diag, archived = self.agents.diagnose(r.id), False
+        try:  # still disconnected? the answer may have taken a minute
+            archived = diag.gone and self.agents.archive_disconnected(r.id)
+        except FAILURES as err:
             self._later(self._fail, err)
         self._later(self._swept, r, diag, archived)
 
-    def _swept(self, r: SessionRow, diag: _diagnose.Diagnosis, archived: bool) -> None:
+    def _swept(self, r: SessionRow, diag: Diagnosis, archived: bool) -> None:
         said = self.diagnoses.get(r.id)
         self.diagnosing.discard(r.id)
         self.diagnoses[r.id] = diag
@@ -705,13 +579,13 @@ class RemoteSessions(App[None]):
         log = self.query_one("#log", Transcript)
         log.clear()
         log.following = True
-        if sid in self.unattached:
-            if (v := self.views.get(sid)) is not None:
+        if sid in self.agents.unattached:
+            if (v := self.agents.views.get(sid)) is not None:
                 self._show_view(sid, v)
             self._look(sid)
             return
-        if lane := self._lane_of(sid):
-            self._read_lane(lane, sid)
+        if self.agents.lane_of(sid) is not None:
+            self._read_lane(sid)
             return
         self.load_events(sid, self.history, fill=True)
 
@@ -743,21 +617,12 @@ class RemoteSessions(App[None]):
 
     @work(thread=True, exclusive=True, group="events")
     def load_events(self, sid: str, limit: int, fill: bool = False) -> None:
-        evs: list[Json] = []
-        cursor: str | None = None
         try:
-            for _ in range(FILL_PAGES if fill else 1):
-                page, cursor = _api.events_page(self.http, self._creds(sid), sid, limit, "desc",
-                                                cursor)
-                evs += page
-                tools: dict[str, str] = {}
-                shown = sum(len(render_event(e, tools)) for e in sorted(evs, key=seq))
-                if cursor is None or shown >= FILL_ENTRIES:
-                    break
-        except (ApiError, httpx.HTTPError) as err:
+            events = self.agents.events(sid, limit, fill)
+        except API_FAILURES as err:
             self._later(self._fail, err)
             return
-        self._later(self._append, sid, evs)
+        self._later(self._append, sid, events)
 
     def _append(self, sid: str, events: list[dict[str, Any]]) -> None:
         if sid != self.current:  # the user moved on while we fetched
@@ -804,12 +669,9 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="look")
     def _look_at(self, sid: str) -> None:
         try:
-            u = self.unattached.get(sid)
-            if u is None or self.restarter is None:
-                return
-            view = _unattached.look(self.restarter, u)
+            view = self.agents.look(sid)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
-            why = _restart.why(err)
+            why, u = explain(err), self.agents.unattached.get(sid)
             if sid == self.current and self.look_errors.get(sid) != why:  # said once
                 self._later(self._fail, RuntimeError(f"{u.pane if u else sid}: {why}"))
             self.look_errors[sid] = why
@@ -817,12 +679,13 @@ class RemoteSessions(App[None]):
         finally:
             self.looked[sid] = datetime.now()
             self.looking.discard(sid)
-        self.look_errors.pop(sid, None)
-        self._later(self._show_view, sid, view)
+        if view is not None:
+            self.look_errors.pop(sid, None)
+            self._later(self._show_view, sid, view)
 
-    def _show_view(self, sid: str, view: _unattached.View) -> None:
+    def _show_view(self, sid: str, view: View) -> None:
         """Keep what the pane of *sid* shows; draw it when *sid* is the current session."""
-        old, self.views[sid] = self.views.get(sid), view
+        old, self.agents.views[sid] = self.agents.views.get(sid), view
         if sid != self.current:
             return
         log = self.query_one("#log", Transcript)
@@ -840,45 +703,31 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="send")
     def _press(self, sid: str, key: str) -> None:
         """Press *key* in the pane of *sid*, if it still shows the dialog you see here."""
-        u, seen = self.unattached.get(sid), self.views.get(sid)
-        if u is None or seen is None or self.restarter is None:
-            return
         try:
-            view = _unattached.look(self.restarter, u, seen, key)
+            view = self.agents.press(sid, key)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
             self._later(self._fail, err)
+            return
+        if view is None:
             return
         if view.alive and not view.pressed:
             self._later(self.notify, "❌ nothing pressed: its pane shows something else now")
         self._later(self._show_view, sid, view)
         self._later(self.action_refresh)
 
-    def _dialog(self) -> _unattached.View | None:
-        """The view of the current session when it is an unattached one with an open dialog."""
-        view = self.views.get(self.current or "")
-        return view if view is not None and view.dialog and self.current in self.unattached else None
-
-    def _lane_of(self, sid: str) -> _lanes.Lane | None:
-        """The lane that serves *sid*, None for a Claude session."""
-        return next((l for l in self.lanes if sid in l.targets), None)
-
     @work(thread=True, exclusive=True, group="activity")
     def refresh_activity(self) -> None:
-        """When each lane session was last active and whether it asks you something; the list
-        is ordered again if that changed."""
-        self._later(self._found_activity, _lanes.look(self.lanes, dict(self.lane_seen)))
-
-    def _found_activity(self, seen: dict[str, _lanes.Seen]) -> None:
-        if seen != self.lane_seen:
-            self.lane_seen = seen
-            self.action_refresh()
+        """Order the list again when a session of another harness was active, or asks you
+        something."""
+        if self.agents.refresh_activity():
+            self._later(self.action_refresh)
 
     @work(thread=True, group="events")
-    def _read_lane(self, lane: _lanes.Lane, sid: str) -> None:
+    def _read_lane(self, sid: str) -> None:
         """Show *sid*'s transcript from the file its harness writes, whole each time: the
         file is tailed, not paged, so a redraw costs one read and never misses a line."""
         try:
-            entries = lane.read(sid)
+            entries = self.agents.read(sid)
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             self._later(self._fail, err)
             return
@@ -901,14 +750,14 @@ class RemoteSessions(App[None]):
 
     def _only_attached(self) -> bool:
         """Whether the current session is on Remote Control; says so when it is not."""
-        if (lane := self._lane_of(self.current or "")) is not None:
+        if (lane := self.agents.lane_of(self.current)) is not None:
             self.notify(f"{lane.kind} session: this key is for Claude sessions only",
                         severity="warning")
             return False
-        if self.current not in self.unattached:
+        if self.current not in self.agents.unattached:
             return True
         self.notify("not on Remote Control: do this in its tmux pane "
-                    f"({self.unattached[self.current].pane})", severity="warning")
+                    f"({self.agents.unattached[self.current].pane})", severity="warning")
         return False
 
     def _first_pending(self) -> Permission | None:
@@ -918,7 +767,7 @@ class RemoteSessions(App[None]):
         w = self.query_one("#pending", Static)
         perm = self._first_pending()
         w.display = perm is not None
-        if (view := self._dialog()) is not None:
+        if (view := self.agents.dialog(self.current)) is not None:
             w.display = True
             w.update(Text.assemble(("✋ its pane asks (below): ", "bold"), "   ".join(
                 f"{n}. {label.split('  ')[0]}" for n, label in view.choices.items()),
@@ -936,15 +785,15 @@ class RemoteSessions(App[None]):
 
     def poll(self) -> None:
         self.action_refresh()
-        for sid in self.unattached:
+        for sid in self.agents.unattached:
             at = self.looked.get(sid)
             if sid == self.current or at is None \
                     or (datetime.now() - at).total_seconds() > LOOK_EVERY:
                 self._look(sid)
-        if self.current in self.unattached:
+        if self.current in self.agents.unattached:
             return
-        if self.current and (lane := self._lane_of(self.current)) is not None:
-            self._read_lane(lane, self.current)
+        if self.current and self.agents.lane_of(self.current) is not None:
+            self._read_lane(self.current)
             return
         if self.current:
             self.load_events(self.current, POLL_EVENTS)
@@ -956,7 +805,7 @@ class RemoteSessions(App[None]):
         text = ev.value.strip()
         if not text or not self.current:
             return
-        if (view := self._dialog()) is not None:
+        if (view := self.agents.dialog(self.current)) is not None:
             if text in view.choices:
                 ev.box.clear()
                 self._press(self.current, text)
@@ -974,100 +823,53 @@ class RemoteSessions(App[None]):
     def refresh_panes(self) -> None:
         """The census; then accounts again, since it may know new hosts."""
         self._load_panes()
-        if self.find_accounts is not None:
+        if self.agents.find_accounts is not None:
             self._later(self.refresh_accounts)
 
     def _load_panes(self) -> None:
-        assert self.find_panes is not None
         try:
-            self.panes = self.find_panes()
+            self.agents.census()
         except (OSError, ValueError, subprocess.SubprocessError) as err:
             self._later(self._fail, err)
             return
-        if self.restarter is not None:
-            self._later(self._found_unattached, dict(self.restarter.unattached))
+        self._later(self._found_agents)
 
-    def _found_unattached(self, found: dict[str, _unattached.Unattached]) -> None:
-        self.unattached = found
-        self.views = {k: v for k, v in self.views.items() if k in found and not v.gone}
-        for lane in self.lanes:  # the same census: what each other harness runs
-            lane.feed(self.restarter.last_cards if self.restarter else [])
-        if self.lanes:
+    def _found_agents(self) -> None:
+        self.agents.adopt_census()
+        if self.agents.fleet is None:
+            return
+        if self.agents.lanes:
             self.refresh_activity()
-        if found or self.lanes:
+        if self.agents.unattached or self.agents.lanes:
             self.poll()
 
     @work(thread=True, group="send")
     def send(self, sid: str, text: str) -> None:
-        if (lane := self._lane_of(sid)) is not None:
-            self._send_lane(lane, sid, text)
-            return
-        if self.find_panes is not None:
-            self._type(sid, text)
-            return
-        if text.startswith("/"):  # the API lane hands it to the model as plain text
-            self._later(self._unsent, sid, text, "a slash command runs only when typed "
-                        "into its pane (--send-via tmux)")
-            return
+        """Send *text*; what was not sent goes back to the draft. A session the last census did
+        not map triggers a new one before giving up."""
+        if self.agents.unmapped(sid):
+            self._load_panes()
         try:
-            _api.send_user_message(self.http, self._creds(sid), sid, text,
-                                   client_platform=self.platform)
-        except (ApiError, httpx.HTTPError) as err:
+            sent = self.agents.send(sid, text)
+        except NotSent as err:
+            if err.view is not None:
+                self._later(self._show_view, sid, err.view)
+            self._later(self._unsent, sid, text, str(err),
+                        "❔ not known if sent" if err.maybe else "❌ not sent")
+            return
+        except API_FAILURES as err:
             self._later(self._fail, err)
             self._later(self._drop_sent, sid, text)
             return
-        self._later(self._poll_soon, sid)
-
-    def _type(self, sid: str, text: str) -> None:
-        """Type *text* into *sid*'s tmux pane; never falls back to the API. A session the
-        last census did not map triggers a new one before giving up."""
-        u = self.unattached.get(sid)
-        if u is not None and self.restarter is not None:
-            try:  # a dialog may have opened since the last look: its keys would pick options
-                view = _unattached.look(self.restarter, u)
-            except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
-                self._later(self._unsent, sid, text, f"{u.pane}: {_restart.why(err)}")
-                return
-            self._later(self._show_view, sid, view)
-            if view.dialog or not view.alive:
-                self._later(self._unsent, sid, text, "its pane asks something now" if view.alive
-                            else "it ended")
-                return
-        elif sid not in self.panes:
-            self._load_panes()
-        pane = u.pane if u is not None else self.panes.get(sid)
-        if pane is None:
-            self._later(self._unsent, sid, text, "no tmux pane known for this session")
-            return
-        try:
-            dialog = self.typer(pane, text)
-        except _bridge.NoAnswer as err:
-            self._later(self._unsent, sid, text, f"{err}. It may have been typed: look at its "
-                        "transcript or screen before you send it again", "❔ not known if sent")
-            return
-        except (OSError, subprocess.SubprocessError) as err:
-            self._later(self._unsent, sid, text, f"tmux {pane}: {_restart.why(err)}")
-            return
-        if u is not None:
+        if sent.view is not None:
+            self._later(self._show_view, sid, sent.view)
+        if not sent.echoed:
             self._later(self._drop_sent, sid, text)
+        if sid in self.agents.unattached:
             self._later(self._look, sid)
             return
-        if text.startswith("/"):  # a local command (/cost, /context) never shows as sent
-            self._later(self._drop_sent, sid, text)
-        if isinstance(dialog, str) and dialog.strip():
-            self._later(self._show_dialog, text, dialog)
-        self._later(self._poll_soon, sid)
-
-    @work(thread=True, group="send")
-    def _send_lane(self, lane: _lanes.Lane, sid: str, text: str) -> None:
-        """Send *text* to *sid* over its harness's own channel; a failure gives the text
-        back to the draft, as a send that fails on any lane does."""
-        try:
-            lane.send(sid, text)
-        except (OSError, ValueError, LookupError, subprocess.SubprocessError) as err:
-            detail = getattr(err, "stderr", None) or str(err)
-            self._later(self._unsent, sid, text, f"{lane.kind}: {detail.strip()}")
-            return
+        if sent.dialog.strip():
+            self._later(self._show_dialog, text, sent.dialog)
         self._later(self._poll_soon, sid)
 
     def _show_dialog(self, command: str, screen: str) -> None:
@@ -1080,8 +882,8 @@ class RemoteSessions(App[None]):
         """Read *sid*'s transcript a few times soon after a send, not only at the next
         poll: the prompt reaches the API a second or a few after it was typed."""
         def again() -> None:
-            if self.current == sid and (lane := self._lane_of(sid)) is not None:
-                self._read_lane(lane, sid)
+            if self.current == sid and self.agents.lane_of(sid) is not None:
+                self._read_lane(sid)
             elif self.current == sid:
                 self.load_events(sid, POLL_EVENTS)
         for delay in SENT_POLLS:
@@ -1113,26 +915,25 @@ class RemoteSessions(App[None]):
         sid = self.current
         if not sid:
             return
-        if sid in self.unattached:
-            if self._dialog() is None:  # on a dialog Escape means no: that is `n`
+        if sid in self.agents.unattached:
+            if self.agents.dialog(self.current) is None:  # on a dialog Escape means no: that is `n`
                 self._later(self._press, sid, "Escape")
             return
-        if (lane := self._lane_of(sid)) is not None:
+        if (lane := self.agents.lane_of(sid)) is not None:
             self.notify(f"{lane.kind} session: no interrupt over this lane", severity="warning")
             return
         try:
-            _api.send_control_request(self.http, self._creds(sid), sid, {"subtype": "interrupt"},
-                                      client_platform=self.platform)
-        except (ApiError, httpx.HTTPError) as err:
+            self.agents.interrupt(sid)
+        except API_FAILURES as err:
             self._later(self._fail, err)
             return
         self._later(self.notify, "⏹ interrupt sent")
 
     def action_allow(self) -> None:
-        if self._lane_of(self.current or "") is not None:
+        if self.agents.lane_of(self.current) is not None:
             self._only_attached()  # says why
             return
-        if (view := self._dialog()) is not None and self.current is not None:
+        if (view := self.agents.dialog(self.current)) is not None and self.current is not None:
             if view.choices.get("1", "").startswith("Yes"):
                 self._press(self.current, "1")
             else:
@@ -1153,10 +954,10 @@ class RemoteSessions(App[None]):
         self.push_screen(AskScreen(perm.questions), answered)
 
     def action_deny(self) -> None:
-        if self._lane_of(self.current or "") is not None:
+        if self.agents.lane_of(self.current) is not None:
             self._only_attached()  # says why
             return
-        if self._dialog() is not None and self.current is not None:
+        if self.agents.dialog(self.current) is not None and self.current is not None:
             self._press(self.current, "Escape")
             return
         sid, perm = self.current, self._first_pending()
@@ -1178,9 +979,8 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="send")
     def _send_answer(self, sid: str, perm: Permission, response: dict[str, Any]) -> None:
         try:
-            _api.send_control_response(self.http, self._creds(sid), sid, perm.request_id, response,
-                                       client_platform=self.platform)
-        except (ApiError, httpx.HTTPError) as err:
+            self.agents.answer(sid, perm, response)
+        except API_FAILURES as err:
             self._later(self._fail, err)
             return
         self._later(self.load_events, sid, POLL_EVENTS)
@@ -1204,21 +1004,17 @@ class RemoteSessions(App[None]):
 
     @work(thread=True, group="send")
     def _archive(self, r: SessionRow) -> None:
-        """Archive *r* once its process is gone, or restore it. Archiving alone leaves the
-        process running unseen, so a process that may still run keeps its session here."""
-        sid, done = r.id, "♻️ restored (archived again if no process runs it: s starts it)"
+        """Archive *r* once its process is gone, or restore it."""
+        done = "♻️ restored (archived again if no process runs it: s starts it)"
         try:
             if r.archived:
-                _api.unarchive_session(self.http, self._creds(sid), sid)
+                self.agents.restore(r.id)
             else:
-                if self.restarter is None:
-                    raise _terminate.NotTerminated("no access to the hosts")
-                done = f"📦 archived: {_terminate.terminate(self.restarter, sid, r.connected)}"
-                _api.archive_session(self.http, self._creds(sid), sid)
-        except _terminate.NotTerminated as err:
+                done = f"📦 archived: {self.agents.archive(r)}"
+        except NotTerminated as err:
             self._later(self._not_archived, r.title, str(err))
             return
-        except (ApiError, httpx.HTTPError) as err:
+        except API_FAILURES as err:
             self._later(self._fail, err)
             return
         self._later(self.notify, done)
@@ -1242,8 +1038,8 @@ class RemoteSessions(App[None]):
     @work(thread=True, group="send")
     def _rename(self, sid: str, title: str) -> None:
         try:
-            _api.update_session(self.http, self._creds(sid), sid, {"title": title})
-        except (ApiError, httpx.HTTPError) as err:
+            self.agents.rename(sid, title)
+        except API_FAILURES as err:
             self._later(self._fail, err)
             return
         self._later(self.action_refresh)
@@ -1251,37 +1047,21 @@ class RemoteSessions(App[None]):
     def action_start(self) -> None:
         """Start the highlighted archived session again: restored, then resumed."""
         r = self._row(self.current)
-        if r is not None and self._lane_of(r.id) is not None:
+        if r is not None and self.agents.lane_of(r.id) is not None:
             self._only_attached()  # says why
             return
-        if r is None or not r.archived or self.restarter is None or r.id in self.starting:
+        if r is None or not r.archived or self.agents.fleet is None or r.id in self.agents.starting:
             return
-        self.starting.add(r.id)
+        self.agents.starting.add(r.id)
         self.notify("⏳ looking for where it ran, then starting it there")
         self._start(r.id, r.title)
 
     @work(thread=True, group="start")
     def _start(self, sid: str, title: str) -> None:
-        assert self.restarter is not None
-        where = "the fleet hosts"
         try:
-            origin = self.restarter.locate(sid)
-            if origin is None:
-                hosts = ", ".join(sorted(self.restarter.hosts | {self.restarter.here}))
-                self._later(self._started, sid, False,
-                            f"❌ not started: no transcript bound to {sid} on {hosts}")
-                return
-            where = origin.host
-            diag = _diagnose.diagnose(self.restarter, sid)
-            if diag.alive:  # archived from the phone, say: its process went on
-                self._later(self._started, sid, False, f"❌ not started: {diag.headline}")
-                return
-            _api.unarchive_session(self.http, self._creds(sid), sid)
-            name = self.restarter.start(sid, origin, title)
-        except (ApiError, httpx.HTTPError, OSError, ValueError, KeyError,
-                subprocess.SubprocessError) as err:
-            detail = _restart.why(err)
-            self._later(self._started, sid, False, f"❌ not started on {where}: {detail}")
+            origin, name = self.agents.start(sid, title)
+        except NotStarted as err:
+            self._later(self._started, sid, False, f"❌ {err}")
             return
         self._later(self._started, sid, True,
                     f"▶️ started at {datetime.now():%H:%M} on {origin.host} in {origin.cwd}, "
@@ -1290,19 +1070,16 @@ class RemoteSessions(App[None]):
     def _started(self, sid: str, ok: bool, note: str) -> None:
         """Say how the start went. One that failed after the restore is archived again by
         the next sweep."""
-        self.starting.discard(sid)
+        self.agents.starting.discard(sid)
         self.diagnoses.pop(sid, None)  # ask its host again
         if ok:
             self.started[sid] = datetime.now()
-        for acct in self.accounts:  # an account uuid the script names → its label
-            if acct.uuid:
-                note = note.replace(acct.uuid, f"{acct.label} ({acct.uuid[:8]})")
         self.notify(note[:400], severity="information" if ok else "error")
         self.action_refresh()
 
     def action_open_web(self) -> None:
         if self.current and self._only_attached():
-            webbrowser.open(web_url(self.current))
+            webbrowser.open(self.agents.url(self.current))
 
     def action_focus_input(self) -> None:
         self.query_one("#msg", MessageBox).focus()

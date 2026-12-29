@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ccremote import Credentials
 
-from ccrtui._accounts import EARLY, STALE, RemoteCredentials, discover, label_of
+from agentlanes._accounts import EARLY, STALE, RemoteCredentials, discover, label_of
 
 
 def login(home: Path, folder: str, account: str, email: str = "", token: str = "tok",

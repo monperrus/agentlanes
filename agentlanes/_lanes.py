@@ -1,6 +1,6 @@
 """Native lanes to other harnesses: one per harness, each on what that harness itself speaks.
 
-A lane lists the live sessions of its harness as rows the TUI can show beside the Claude ones,
+A lane lists the live sessions of its harness as rows to list beside the Claude ones,
 reads a session's transcript from the file the harness writes, and delivers a message over the
 harness's own channel. Nothing here is a protocol of ours: the Codex lane reads the rollout file
 and runs `codex queue`, the agentknit lane reads the session journal and talks to the control
@@ -21,8 +21,8 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import _bridge
+from ._hosts import Run, on_host
 from ._model import Entry, SessionRow, _clip, _instant, asks_you, tool_summary
-from ._restart import Run, on_host
 from ._tmux import Pane, pane_of
 
 Json = dict[str, Any]
@@ -129,7 +129,7 @@ def codex_entries(lines: list[str]) -> list[Entry]:
 
 # Runs on the session's host: the real Codex CLI as `wake.codex_exe` finds it there (beside
 # `agents.py` on every fleet host), then `codex queue`. Looked for on the host, never here: the
-# paths found on the machine the TUI runs on exist on no other one. WAKE_CODEX (a command line)
+# paths found on this machine exist on no other one. WAKE_CODEX (a command line)
 # overrides, as it does for `wake`.
 CODEX_QUEUE_SCRIPT = (
     "import os,shlex,subprocess,sys\n"
@@ -170,9 +170,9 @@ def codex_targets(cards: list[Json]) -> dict[str, Target]:
 
 
 class Lane:
-    """What the TUI asks of one harness's sessions. A lane never runs the census itself:
+    """What `Agents` asks of one harness's sessions. A lane never runs the census itself:
     one takes 15 to 45 s over ssh to every host, and the list is drawn on the UI thread,
-    so a lane that ran its own would freeze the TUI on every poll. The app gives the
+    so a lane that ran its own would freeze a UI on every poll. `Agents` gives the
     lanes the cards of each census it runs (`feed`); until then, and after a failed
     census, a lane lists nothing."""
 
@@ -359,7 +359,7 @@ class AgentknitLane(Lane):
 
 
 def lanes(run: Run, here: str) -> list[Lane]:
-    """Both lanes, each fed with the cards of each census the app runs."""
+    """Both lanes, each fed with the cards of each census `Agents` runs."""
     return [CodexLane(run, here), AgentknitLane(run, here)]
 
 

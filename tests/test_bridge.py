@@ -13,10 +13,12 @@ import pytest
 from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 
-from ccrtui import RemoteSessions, _bridge, _lanes, _tmux
+from agentlanes import _bridge, _lanes, _tmux
+from agentlanes._hosts import on_host, why
+from agentlanes._restart import Fleet
+from agentlanes._unattached import View, from_cards, look
+from ccrtui import RemoteSessions
 from ccrtui._app import MessageBox
-from ccrtui._restart import Fleet, on_host, why
-from ccrtui._unattached import View, from_cards, look
 
 from .test_app import log_text, until
 
@@ -103,7 +105,7 @@ def test_an_unreadable_answer_is_not_a_refusal(bridge: Bridge) -> None:
 def test_nothing_else_is_tried_on_such_a_host(bridge: Bridge) -> None:
     argv = on_host(FAR, "touch /tmp/x", HERE)
     assert argv[0] == "sh" and "touch" not in argv[-1]
-    from ccrtui._restart import _run
+    from agentlanes._hosts import _run
     with pytest.raises(Exception, match="255") as err:
         _run(argv)
     assert why(err.value) == f"{FAR} is not reachable from {HERE}, only its panes are"

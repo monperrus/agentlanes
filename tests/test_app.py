@@ -20,11 +20,11 @@ from textual.selection import SELECT_ALL, Selection
 from textual.widgets import DataTable, Footer, Input, RichLog, Static
 from textual.widgets._footer import FooterKey
 
+from agentlanes._accounts import Account
+from agentlanes._restart import Fleet, Origin
+from agentlanes._unattached import View
 from ccrtui import RemoteSessions
-from ccrtui._accounts import Account
 from ccrtui._app import MessageBox, Prompt, Transcript
-from ccrtui._restart import Fleet, Origin
-from ccrtui._unattached import View
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +74,7 @@ async def test_list_transcript_send_interrupt_archive(tmp_path: Path) -> None:
     server.worker_send(b, {"type": "assistant", "message": {"content": [
         {"type": "text", "text": "Which branch?"}]}})
     app = make(server)
-    app.restarter = FakeFleet(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}',
+    app.agents.fleet = FakeFleet(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}',
                                          a: "f11e\t/home/m/a\n"})
     async with app.run_test(size=(120, 40)) as pilot:
         table = app.query_one("#sessions", DataTable)
@@ -120,7 +120,7 @@ async def test_a_session_whose_process_may_still_run_is_not_archived(
     s = server.add_session("emotions")
     app = make(server)
     if found is not None:
-        app.restarter = FakeFleet(tmp_path, {**found, **({s: "f11e\t/r\n"} if found else {})})
+        app.agents.fleet = FakeFleet(tmp_path, {**found, **({s: "f11e\t/r\n"} if found else {})})
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
         await pilot.press("x")
@@ -141,7 +141,7 @@ async def test_archiving_ends_the_process_first(tmp_path: Path) -> None:
             return super()._run(argv)
 
     app = make(server)
-    app.restarter = Watching(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}', s: "f\t/r\n"})
+    app.agents.fleet = Watching(tmp_path, {"SIGTERM": '{"ended": [42], "left": []}', s: "f\t/r\n"})
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
         await pilot.press("x")
@@ -487,13 +487,13 @@ async def test_session_columns_age_and_idle_no_status() -> None:
 
 
 async def test_a_session_takes_two_lines_and_leaves_the_width_to_the_transcript() -> None:
-    from ccrtui._tmux import Pane
+    from agentlanes._tmux import Pane
     server = FakeServer()
     s = server.add_session("t" * 60, created_at="2020-01-01T00:00:00Z")
     app = make(server)
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
-        app.panes = {s: Pane("a-host-with-quite-a-long-name-of-its-own", "%1")}
+        app.agents.panes = {s: Pane("a-host-with-quite-a-long-name-of-its-own", "%1")}
         table = app.query_one("#sessions", DataTable)
         await until(pilot, lambda: "a-host" in str(table.get_row_at(0)[1]))
         await pilot.pause()
@@ -698,7 +698,7 @@ async def test_done_session_asking_a_question_behind_many_init_events_shows_as_b
         await until(pilot, lambda: [(r.id, r.state) for r in app.rows] == [(a, "❓"), (b, "✅")])
         server.worker_send(a, {"type": "system", "subtype": "init"})
         server.sessions[a].extra["last_event_at"] = "2026-11-03T00:00:00Z"
-        await until(pilot, lambda: app.asks[a].at == "2026-11-03T00:00:00Z")
+        await until(pilot, lambda: app.agents.asks[a].at == "2026-11-03T00:00:00Z")
         assert [r.state for r in app.rows] == ["❓", "✅"]  # one more init: still asking
         say(a, "Rotated.\n\n- Need from you: None")
         server.sessions[a].extra["last_event_at"] = "2026-11-04T00:00:00Z"
@@ -719,7 +719,7 @@ async def test_opening_a_session_reads_past_pages_of_init_events() -> None:
 
 
 async def test_messages_go_to_the_tmux_pane_not_the_api() -> None:
-    from ccrtui._tmux import Pane
+    from agentlanes._tmux import Pane
     server = FakeServer()
     s = server.add_session("alpha")
     typed: list[tuple[Pane, str]] = []
@@ -727,14 +727,14 @@ async def test_messages_go_to_the_tmux_pane_not_the_api() -> None:
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
                          panes=lambda: {s: pane}, typer=lambda p, t: typed.append((p, t)))
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
         await pilot.press("m", *"go on", "enter")
         await until(pilot, lambda: typed == [(pane, "go on")])
         assert not [e for e in server.sessions[s].inbound if e["event_type"] == "user"]
 
 
 async def test_sent_text_shows_at_once_until_the_transcript_has_it() -> None:
-    from ccrtui._tmux import Pane
+    from agentlanes._tmux import Pane
     server = FakeServer()
     s = server.add_session("alpha")
     typed: list[str] = []
@@ -742,7 +742,7 @@ async def test_sent_text_shows_at_once_until_the_transcript_has_it() -> None:
                          panes=lambda: {s: Pane("cedar", "%3")},
                          typer=lambda p, t: typed.append(t))
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
         await pilot.press("m", *"go on", "enter")
         outbox = app.query_one("#outbox", Static)
         await until(pilot, lambda: outbox.display and "go on" in str(outbox.render()))
@@ -755,7 +755,7 @@ async def test_sent_text_shows_at_once_until_the_transcript_has_it() -> None:
 
 
 async def test_slash_command_is_typed_and_leaves_the_outbox_at_once() -> None:
-    from ccrtui._tmux import Pane
+    from agentlanes._tmux import Pane
     server = FakeServer()
     s = server.add_session("alpha")
     typed: list[str] = []
@@ -763,7 +763,7 @@ async def test_slash_command_is_typed_and_leaves_the_outbox_at_once() -> None:
                          panes=lambda: {s: Pane("cedar", "%3")},
                          typer=lambda p, t: typed.append(t))
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
         await pilot.press("m", *"/cost", "enter")
         await until(pilot, lambda: typed == ["/cost"])
         outbox = app.query_one("#outbox", Static)
@@ -771,14 +771,14 @@ async def test_slash_command_is_typed_and_leaves_the_outbox_at_once() -> None:
 
 
 async def test_closed_dialog_of_a_slash_command_is_shown() -> None:
-    from ccrtui._tmux import Pane
+    from agentlanes._tmux import Pane
     server = FakeServer()
     s = server.add_session("alpha")
     app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=60,
                          panes=lambda: {s: Pane("cedar", "%3")},
                          typer=lambda p, t: "\n  Cost  $1.23\n\n  esc to close\n")
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: app.current == s and bool(app.panes))
+        await until(pilot, lambda: app.current == s and bool(app.agents.panes))
         await pilot.press("m", *"/cost", "enter")
         await until(pilot, lambda: any("$1.23" in str(n.message) and "/cost" in n.title
                                        for n in app._notifications))
@@ -914,7 +914,7 @@ async def test_disconnected_sessions_are_archived_and_never_listed(tmp_path: Pat
     on = server.add_session("on")
     off = [server.add_session(t, connection_status="disconnected") for t in ("off1", "off2")]
     app = make(server)
-    app.restarter = hosts(tmp_path, GONE, *off)
+    app.agents.fleet = hosts(tmp_path, GONE, *off)
     listed: set[str] = set()
     async with app.run_test(size=(120, 40)) as pilot:
         def swept() -> bool:
@@ -940,11 +940,11 @@ async def test_a_disconnected_session_that_may_still_run_is_hidden_not_archived(
             return super()._run(argv)
 
     app = make(server)
-    app.restarter = {"alive": hosts(tmp_path, ALIVE, s), "no transcript found":
+    app.agents.fleet = {"alive": hosts(tmp_path, ALIVE, s), "no transcript found":
                      hosts(tmp_path, GONE), "host down": Down(tmp_path, {s: "f11e\t/r\n"}),
                      "no hosts": None}[why]
     async with app.run_test(size=(120, 40)) as pilot:
-        await until(pilot, lambda: s in app.diagnoses if app.restarter else bool(app.rows))
+        await until(pilot, lambda: s in app.diagnoses if app.agents.fleet else bool(app.rows))
         await asyncio.sleep(0.6)  # a few polls
         assert [r.id for r in app.rows] == [on] and server.sessions[s].status != "archived"
         assert len(said(app, "emotions not archived: 🟡")) == (why == "alive"), "said once"
@@ -960,7 +960,7 @@ async def test_a_session_that_reconnects_meanwhile_is_not_archived(tmp_path: Pat
             return super()._run(argv)
 
     app = make(server)
-    app.restarter = Slow(tmp_path, hosts(tmp_path, GONE, s).found)
+    app.agents.fleet = Slow(tmp_path, hosts(tmp_path, GONE, s).found)
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: [r.id for r in app.rows] == [s])
         await asyncio.sleep(0.5)
@@ -972,7 +972,7 @@ async def test_the_session_being_typed_to_stays_until_the_box_is_left(tmp_path: 
     s = server.add_session("emotions", last_event_at="2026-12-07T10:00:00Z")
     other = server.add_session("other", last_event_at="2026-12-07T09:00:00Z")
     app = make(server)
-    app.restarter = hosts(tmp_path, GONE, s)
+    app.agents.fleet = hosts(tmp_path, GONE, s)
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: app.current == s)
         await pilot.press("m", *"he")
@@ -994,7 +994,7 @@ async def test_start_restores_an_archived_session_and_leaves_it_time_to_connect(
     s = server.add_session("emotions", connection_status="disconnected")
     server.sessions[s].status = "archived"
     app = make(server)
-    fleet = app.restarter = hosts(tmp_path, GONE, s)
+    fleet = app.agents.fleet = hosts(tmp_path, GONE, s)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("a")
         await until(pilot, lambda: app.current == s)
@@ -1013,7 +1013,7 @@ async def test_an_archived_session_still_running_is_not_started(tmp_path: Path) 
     s = server.add_session("emotions", connection_status="disconnected")
     server.sessions[s].status = "archived"
     app = make(server)
-    fleet = app.restarter = hosts(tmp_path, ALIVE, s)
+    fleet = app.agents.fleet = hosts(tmp_path, ALIVE, s)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("a")
         await until(pilot, lambda: app.current == s)
@@ -1027,7 +1027,7 @@ async def test_start_key_says_so_when_no_host_has_the_transcript(tmp_path: Path)
     s = server.add_session("gone", connection_status="disconnected")
     server.sessions[s].status = "archived"
     app = make(server)
-    fleet = app.restarter = FakeFleet(tmp_path, {})
+    fleet = app.agents.fleet = FakeFleet(tmp_path, {})
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("a")
         await until(pilot, lambda: app.current == s)
@@ -1117,7 +1117,7 @@ async def test_every_account_is_listed_and_driven_with_its_own_credentials() -> 
 
 async def test_the_list_says_account_and_host_the_session_runs_or_last_ran_on(
         tmp_path: Path) -> None:
-    from ccrtui._tmux import Pane
+    from agentlanes._tmux import Pane
     a, b = FakeServer(), FakeServer()
     a.add_session("alpha", last_event_at="2026-12-07T10:00:00Z")
     beta = b.add_session("beta", last_event_at="2026-12-07T11:00:00Z")
@@ -1168,23 +1168,23 @@ async def test_a_refused_start_names_accounts_by_label_and_is_archived_again(
 def test_thinking_is_marked_and_dim() -> None:
     from rich.text import Text
 
+    from agentlanes._model import Entry
     from ccrtui._app import render_entry
-    from ccrtui._model import Entry
     shown = render_entry(Entry("thinking", "The pins match."))
     assert isinstance(shown, Text) and shown.plain == "💭 The pins match."
     assert all("dim" in str(span.style) for span in shown.spans) and shown.spans
 
 
 def test_tool_call_and_result_have_different_colors() -> None:
+    from agentlanes._model import Entry
     from ccrtui._app import render_entry
-    from ccrtui._model import Entry
     call = render_entry(Entry("tool", "ls", who="Bash"))
     result = render_entry(Entry("result", "file.txt"))
     assert call.spans[0].style != result.spans[0].style  # type: ignore[union-attr]
 
 
 async def test_footer_under_the_message_box() -> None:
-    from ccrtui._tmux import Pane
+    from agentlanes._tmux import Pane
     server = FakeServer()
     s = server.add_session("s", external_metadata={
         "model": "claude-opus-5-6", "container_cc_version": "2.1.354",

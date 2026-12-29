@@ -104,7 +104,7 @@ terminal must honour OSC 52 writes: kitty does by default, VTE terminals do not)
 
 ## Stop hook
 
-[`ccrtui/_ending.py`](ccrtui/_ending.py), the parser of end-of-turn questions, is also a
+[`agentlanes/_ending.py`](agentlanes/_ending.py), the parser of end-of-turn questions, is also a
 Claude Code Stop hook. It refuses, once per turn, an ending that asks something the parser
 does not see (a question without an id), and tells the agent the form to use. It uses only the
 standard library, so a host needs only that file. `claude -p` and SDK runs are not checked. In
@@ -251,16 +251,44 @@ marked 💤: one of them may have ended since, so nothing can be sent to them ye
 ## Development
 
 ```
-pytest -q --cov=ccrtui        # against ccremote.testing.FakeServer, no network
-ruff check . && mypy ccrtui
+pytest -q --cov=agentlanes --cov=ccrtui        # against ccremote.testing.FakeServer, no network
+ruff check . && mypy agentlanes ccrtui tests
 ```
 
-`ccrtui/_model.py` turns API JSON into rows and transcript entries (pure);
-`ccrtui/_tmux.py` maps sessions to tmux panes and types into them;
-`ccrtui/_bridge.py` asks agent-bridge for the panes and transcripts of a host without ssh access;
-`ccrtui/_ssh.py` picks the name ssh gets for a fleet host;
-`ccrtui/_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
-`ccrtui/_quota.py` reads and renders the accounts' quotas (formats copied from genmonkit);
-`ccrtui/_restart.py` finds where an archived session ran and starts it there;
-`ccrtui/_lanes.py` lists, reads and sends to Codex and agentknit sessions over their own channels;
-`ccrtui/_app.py` is the Textual app; `ccrtui/_cli.py` the entry point.
+Two packages, and imports go one way only (`tests/test_layers.py` checks it):
+
+- `agentlanes`, the library: lists the agents of the fleet and reaches each over its lane. It has no
+  thread, no timer and no user interface, and imports neither `ccrtui` nor Textual nor Rich.
+- `ccrtui`, the TUI on top of it: what is shown and when to ask again. It uses only the names
+  that `agentlanes` exports.
+
+```python
+import httpx
+from agentlanes import Agents, Fleet, from_file, lanes
+
+fleet = Fleet()
+agents = Agents(httpx.Client(timeout=20), from_file(None), fleet=fleet, panes=fleet.census,
+                lanes=lanes(fleet.run, fleet.here))
+agents.census()  # about 30 s
+agents.adopt_census()
+agents.refresh_activity()
+for r in agents.rows(agents.refresh().live):
+    print(r.state, r.harness, r.host, r.title)
+```
+
+In `agentlanes`: `_agents.py` is the entry point, `Agents`;
+`_model.py` turns API JSON into rows and transcript entries (pure);
+`_lanes.py` lists, reads and sends to Codex and agentknit sessions over their own channels;
+`_tmux.py` maps sessions to tmux panes and types into them;
+`_unattached.py` finds the Claude sessions not on Remote Control, and looks at their panes;
+`_hosts.py` runs a command on a fleet host, `_ssh.py` picks the name ssh gets for it;
+`_bridge.py` asks agent-bridge for the panes and transcripts of a host without ssh access;
+`_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
+`_quota.py` reads their quotas;
+`_restart.py` runs the census, finds where an archived session ran and starts it there;
+`_diagnose.py` asks a host what became of a session, `_terminate.py` ends its process;
+`_ending.py` parses end-of-turn questions.
+
+In `ccrtui`: `_app.py` is the Textual app, `_format.py` and `_quota.py` write what it shows,
+`_unwrap.py` undoes line wrapping in what you copy, `_cli.py` is the command line. `_accounts.py` and
+`_restart.py` only keep the old names of library modules for scripts that import them.

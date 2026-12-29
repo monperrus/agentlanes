@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What the end of a turn asks the operator: the TUI's parser, and a Stop hook that keeps
+"""What the end of a turn asks the operator: agentlanes' parser, and a Stop hook that keeps
 endings parsable.
 
 A question is a line with an id (`- Q4.1: merge?`). It counts anywhere after the last "Need
@@ -8,8 +8,8 @@ is not under "Answers".
 
 Run as a script, this file is a Claude Code Stop hook (JSON on stdin). It refuses, once per
 turn, an ending that asks something `asks` does not see. Both sides are this file, so an
-ending the hook lets through is one the TUI reads the same way. It uses only the standard
-library and imports nothing from ccrtui: it can be copied to a host alone.
+ending the hook lets through is one agentlanes reads the same way. It uses only the standard
+library and imports nothing from agentlanes: it can be copied to a host alone.
 
     _ending.py --test "Shall I merge?"   # prints the verdict
 """

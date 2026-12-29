@@ -3,15 +3,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
-from ccrtui import _model
-from ccrtui._model import (
-    Entry,
-    age,
-    asks_you,
-    last_assistant_text,
-    render_event,
-    select_sessions,
-)
+from agentlanes import _model
+from agentlanes._model import Entry, asks_you, last_assistant_text, render_event, select_sessions
+from ccrtui import _format
+from ccrtui._format import age
 
 
 def sess(sid: str, **kw: object) -> dict[str, object]:
@@ -203,7 +198,7 @@ def test_render_permission_and_interrupt() -> None:
 
 
 def test_permission_lifecycle() -> None:
-    from ccrtui._model import track_permission
+    from agentlanes._model import track_permission
 
     pending: dict[str, object] = {}
     ask = ev("worker", {"type": "control_request", "request_id": "r1", "request": {
@@ -224,7 +219,7 @@ def test_permission_lifecycle() -> None:
 
 
 def test_allow_deny_and_question_answers() -> None:
-    from ccrtui._model import Permission, allow, answer_for, deny
+    from agentlanes._model import Permission, allow, answer_for, deny
 
     p = Permission("r1", "Bash", "tu1", {"command": "ls"})
     assert allow(p) == {"behavior": "allow", "toolUseID": "tu1", "tool_name": "Bash",
@@ -256,11 +251,11 @@ def test_footer_line() -> None:
          "external_metadata": {
         "model": "claude-opus-5-6", "container_cc_version": "2.1.354",
         "context_usage": {"used_tokens": 88983, "max_tokens": 1000000}}}
-    assert _model.footer(_model.session_row(d)) == (
+    assert _format.footer(_model.session_row(d)) == (
         "💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%)")
-    assert _model.footer(_model.session_row({"id": "s"})) == ""
+    assert _format.footer(_model.session_row({"id": "s"})) == ""
 
 
 def test_tokens() -> None:
-    assert [_model.tokens(n) for n in (0, 999, 1000, 999_499, 999_500, 1_240_000)] == [
+    assert [_format.tokens(n) for n in (0, 999, 1000, 999_499, 999_500, 1_240_000)] == [
         "0", "999", "1k", "999k", "1M", "1.2M"]

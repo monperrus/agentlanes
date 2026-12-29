@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from ccrtui._restart import Fleet, Origin
-from ccrtui._terminate import TERMINATE, NotTerminated, terminate
+from agentlanes._restart import Fleet, Origin
+from agentlanes._terminate import TERMINATE, NotTerminated, terminate
 
 CSE, LOCAL = "cse_01Example00000000000000A", "f11e0000-0000-0000-0000-000000000000"
 Proc = subprocess.Popen[str]

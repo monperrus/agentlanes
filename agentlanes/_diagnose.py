@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from . import _restart
+from . import _hosts, _restart
 
 # Claude Code's words when its login no longer works (pane or API error): needs /login
 LOGIN = re.compile(r"/login|auth login|OAuth token|full-scope login|authentication_error|"
@@ -133,7 +133,7 @@ print(json.dumps(out))
 def probe_argv(cse: str, origin: _restart.Origin, here: str) -> list[str]:
     _restart._check_cse(cse)
     script = shlex.join(["python3", "-c", PROBE, cse, origin.session, origin.config])
-    return _restart.on_host(origin.host, script, here)
+    return _hosts.on_host(origin.host, script, here)
 
 
 @dataclass
@@ -270,8 +270,8 @@ def diagnose(fleet: _restart.Fleet, cse: str) -> Diagnosis:
         return Diagnosis(f"❔ could not look for where it ran: {err}")
     if origin is None:
         hosts = ", ".join(sorted(fleet.hosts | {fleet.here}))
-        return Diagnosis(f"❔ no transcript bound to it on {hosts}: it ran on a host this "
-                         "TUI does not know, or its transcript is gone.")
+        return Diagnosis(f"❔ no transcript bound to it on {hosts}: it ran on a host the "
+                         "census does not know, or its transcript is gone.")
     try:
         out = fleet.run(probe_argv(cse, origin, fleet.here))
     except subprocess.CalledProcessError as err:

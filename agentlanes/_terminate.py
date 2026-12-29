@@ -14,7 +14,7 @@ import shlex
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from . import _restart
+from . import _hosts, _restart
 
 GRACE = 15.0  # seconds between SIGTERM and SIGKILL; an exit takes about 4
 
@@ -75,10 +75,10 @@ def _on(fleet: _restart.Fleet, host: str, cse: str, local: str, grace: float) ->
     """Run the script on *host*; returns the pids it ended."""
     script = shlex.join(["python3", "-c", TERMINATE, cse, local, str(grace)])
     try:
-        said = json.loads(fleet.run(_restart.on_host(host, script, fleet.here)))
+        said = json.loads(fleet.run(_hosts.on_host(host, script, fleet.here)))
         ended, left = list(said["ended"]), list(said["left"])
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as err:
-        raise NotTerminated(f"{host}: {_restart.why(err).splitlines()[-1]}") from err
+        raise NotTerminated(f"{host}: {_hosts.why(err).splitlines()[-1]}") from err
     if left:
         raise NotTerminated(f"pid {left[0]} on {host} survived SIGKILL")
     return ended
@@ -94,7 +94,7 @@ def terminate(fleet: _restart.Fleet, cse: str, connected: bool, grace: float = G
     try:
         origin = fleet.locate(cse)
     except (OSError, subprocess.SubprocessError, ValueError) as err:
-        raise NotTerminated(_restart.why(err).splitlines()[-1]) from err
+        raise NotTerminated(_hosts.why(err).splitlines()[-1]) from err
     hosts = [origin.host] if origin else sorted(fleet.hosts | {fleet.here})
 
     def end(host: str) -> list[int] | NotTerminated:

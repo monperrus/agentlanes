@@ -21,7 +21,7 @@ ccremote-tui = "ccrtui._cli:main"
 ccremote = { path = "../claude-remote-control", editable = true }
 
 [tool.hatch.build.targets.wheel]
-packages = ["ccrtui"]
+packages = ["agentlanes", "ccrtui"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

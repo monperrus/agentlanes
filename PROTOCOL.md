@@ -3,7 +3,7 @@
 A lane is the way the TUI reaches the sessions of one harness. Claude Code sessions go over
 claude.ai (Remote Control) or their tmux pane; this document is about the two other lanes,
 Codex and agentknit. Each uses what its harness already offers: nothing here is a protocol of
-this project. The code is [`ccrtui/_lanes.py`](ccrtui/_lanes.py); when this document and the
+this project. The code is [`agentlanes/_lanes.py`](agentlanes/_lanes.py); when this document and the
 code disagree, the code is right and this document is wrong.
 
 | Lane | Sessions listed from | Transcript read from | Message sent with |

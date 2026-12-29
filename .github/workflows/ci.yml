@@ -13,5 +13,5 @@ jobs:
       - run: pip install 'ccremote @ git+https://github.com/monperrus/claude-remote-control'
       - run: pip install -e '.[dev]'
       - run: ruff check .
-      - run: mypy ccrtui tests
-      - run: pytest -q --cov=ccrtui
+      - run: mypy agentlanes ccrtui tests
+      - run: pytest -q --cov=agentlanes --cov=ccrtui

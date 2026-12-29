@@ -17,9 +17,8 @@ from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import RichLog
 
-from ccrtui import RemoteSessions, _lanes, _tmux
-from ccrtui._app import MessageBox
-from ccrtui._lanes import (
+from agentlanes import _lanes, _tmux
+from agentlanes._lanes import (
     AgentknitLane,
     CodexLane,
     agentknit_entries,
@@ -28,9 +27,12 @@ from ccrtui._lanes import (
     codex_targets,
     control_request,
 )
-from ccrtui._model import footer
-from ccrtui._restart import Fleet
-from ccrtui._tmux import pane_of
+from agentlanes._model import Entry
+from agentlanes._restart import Fleet
+from agentlanes._tmux import pane_of
+from ccrtui import RemoteSessions
+from ccrtui._app import MessageBox
+from ccrtui._format import footer
 
 Json = dict[str, Any]
 THREAD = "01a00000-0000-7000-8000-000000000001"
@@ -536,7 +538,7 @@ async def test_start_is_refused_on_a_lane_session(tmp_path: Path) -> None:
     host = Host({})
     sid = f"codex-{THREAD}"
     app = app_on(server, CodexLane(host, "ash"), [CODEX_CARD])
-    app.restarter = Fleet(cards=list, state=tmp_path / "origins.json", run=host, here="ash")
+    app.agents.fleet = Fleet(cards=list, state=tmp_path / "origins.json", run=host, here="ash")
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: sid in [r.id for r in app.rows])
         app._switch(sid)
@@ -586,7 +588,7 @@ async def test_the_last_census_is_listed_until_this_one_is_done(tmp_path: Path) 
     async with app.run_test(size=(120, 40)) as pilot:
         try:
             assert {r.id: r.state for r in app.rows} == {codex: "💤", ak: "💤"}
-            for lane, sid in zip(app.lanes, (codex, ak), strict=True):
+            for lane, sid in zip(app.agents.lanes, (codex, ak), strict=True):
                 with pytest.raises(LookupError, match="last start's census"):
                     lane.send(sid, "hi")  # `codex queue --resume` would start an ended session
         finally:
@@ -633,7 +635,7 @@ ASKS = "Need from you:\n- Q2.1: merge?"
     ([("assistant", ASKS), ("turn", ""), ("you", "yes")], "running"),
 ])
 def test_status_of_a_transcript(kinds: list[tuple[str, str]], status: str) -> None:
-    assert _lanes.status_of([_lanes.Entry(k, t) for k, t in kinds]) == status
+    assert _lanes.status_of([Entry(k, t) for k, t in kinds]) == status
 
 
 def test_an_aborted_codex_turn_has_ended() -> None:

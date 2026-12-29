@@ -16,11 +16,11 @@ from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import Static
 
+from agentlanes._restart import Fleet
+from agentlanes._tmux import Pane
+from agentlanes._unattached import Unattached, View, from_cards, look, row
 from ccrtui import RemoteSessions
 from ccrtui._app import MessageBox
-from ccrtui._restart import Fleet
-from ccrtui._tmux import Pane
-from ccrtui._unattached import Unattached, View, from_cards, look, row
 
 from .test_app import log_text, until
 
@@ -164,7 +164,7 @@ async def test_a_message_goes_to_its_pane_and_the_row_leaves_once_attached(tmp_p
     fleet = Host(tmp_path, {"screen": "❯"})
     app = app_of(server, fleet, typed)
     async with app.run_test(size=(140, 40)) as pilot:
-        await until(pilot, lambda: app.current == "pane-willow-42" and bool(app.views))
+        await until(pilot, lambda: app.current == "pane-willow-42" and bool(app.agents.views))
         await pilot.press("m", *"/remote-control", "enter")
         await until(pilot, lambda: typed == [(Pane("willow", "%94", "/tmp/s"), "/remote-control")])
         fleet.view = {"screen": "❯", "bridge": "session_016xA"}
@@ -187,7 +187,7 @@ async def test_a_host_that_fails_gives_the_message_back_and_says_why(
     fleet = Host(tmp_path, {"screen": "❯"})
     app = app_of(server, fleet, typed)
     async with app.run_test(size=(140, 40), notifications=True) as pilot:
-        await until(pilot, lambda: app.current == "pane-willow-42" and bool(app.views))
+        await until(pilot, lambda: app.current == "pane-willow-42" and bool(app.agents.views))
 
         def fail(argv: list[str]) -> str:
             raise err

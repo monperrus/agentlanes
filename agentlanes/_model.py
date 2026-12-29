@@ -30,7 +30,7 @@ BUCKETS: dict[str, str] = {
     "in_progress": "⚙️",
     "completed": "✅",
 }
-UNKNOWN_BUCKET = "❔"  # a status_bucket this TUI does not know yet
+UNKNOWN_BUCKET = "❔"  # a status_bucket not known here yet
 
 # Buckets of a turn that ended without Claude Code noticing a question: its last message is
 # read. The end-of-turn classifier files a turn that asks you something as review_ready when
@@ -127,26 +127,6 @@ def session_row(d: Json) -> SessionRow:
     )
 
 
-def tokens(n: int) -> str:
-    """`950`, `89k`, `1M`, `1.2M`."""
-    if n < 1000:
-        return str(n)
-    return f"{n / 1000:.0f}k" if n < 999_500 else f"{round(n / 1e6, 1):g}M"
-
-
-def footer(r: SessionRow) -> str:
-    """The line under the message box: host, model, context size. What is unknown is
-    left out."""
-    parts = []
-    if r.host:
-        parts.append(f"💻 {r.host}")
-    if r.model:
-        parts.append(f"🧠 {r.model.removeprefix('claude-')}")
-    if r.context_max:
-        parts.append(f"ctx {tokens(r.context_used)}/{tokens(r.context_max)} ({r.context_pct}%)")
-    return " · ".join(parts)
-
-
 def turn_ended_at(d: Json) -> str:
     """ISO time the session's last turn ended (`external_metadata.turn.ended_at`, epoch
     ms); its last event when the API does not say, as for sessions older than the field."""
@@ -176,19 +156,6 @@ def _instant(iso: str) -> datetime:
     except ValueError:
         return datetime.min.replace(tzinfo=UTC)
     return t if t.tzinfo else t.replace(tzinfo=UTC)
-
-
-def age(iso: str, now: datetime | None = None) -> str:
-    """'3m', '5h', '2d' since an ISO timestamp; '' if unparsable."""
-    try:
-        t = datetime.fromisoformat(iso)
-    except ValueError:
-        return ""
-    s = ((now or datetime.now(UTC)) - t).total_seconds()
-    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
-        if s >= n:
-            return f"{int(s // n)}{unit}"
-    return "now"
 
 
 # --- transcript ---------------------------------------------------------------

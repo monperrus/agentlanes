@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from ccrtui._ending import asks, unseen_question
+from agentlanes._ending import asks, unseen_question
 
-HOOK = Path(__file__).parent.parent / "ccrtui" / "_ending.py"
+HOOK = Path(__file__).parent.parent / "agentlanes" / "_ending.py"
 
 
 @pytest.mark.parametrize("text", [

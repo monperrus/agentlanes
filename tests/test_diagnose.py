@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from ccrtui._diagnose import PROBE, SSH_FAILED, diagnose, said_in_pane, verdict
-from ccrtui._restart import Fleet, Origin
+from agentlanes._diagnose import PROBE, SSH_FAILED, diagnose, said_in_pane, verdict
+from agentlanes._restart import Fleet, Origin
 
 CSE = "cse_01Example00000000000000A"
 LOCAL = "f11e0000-0000-0000-0000-000000000000"

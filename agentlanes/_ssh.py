@@ -1,7 +1,7 @@
 """The name to give `ssh` for a fleet host.
 
 The census names a host by its hostname (`tmux://hazelbranch/…`), which may not resolve
-where the TUI runs: the ssh config may only have an alias with the login (`hazelbranch-robert`,
+on this host: the ssh config may only have an alias with the login (`hazelbranch-robert`,
 as sshgraph writes them). Same rule as `ssh_target` of agent-fleet's census.py, so every
 host the census reached is reached here too.
 """

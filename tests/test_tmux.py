@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ccrtui._tmux import CHUNK, Pane, census, pane_of, panes_from_cards, type_argv
+from agentlanes._tmux import CHUNK, Pane, census, pane_of, panes_from_cards, type_argv
 
 
 def card(*urls: str) -> dict[str, object]:

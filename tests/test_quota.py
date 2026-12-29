@@ -12,9 +12,10 @@ from ccremote import ApiError, Credentials
 from ccremote.testing import FakeServer
 from textual.widgets import DataTable, Static
 
+from agentlanes import Quota, _quota
+from agentlanes._accounts import Account
 from ccrtui import RemoteSessions
 from ccrtui import _quota as q
-from ccrtui._accounts import Account
 
 NOW = datetime(2026, 12, 25, 10, 0, tzinfo=UTC)
 
@@ -26,12 +27,12 @@ def usage(p5: float | None, weekly: float | None, now: datetime = NOW) -> dict[s
                 days=1, hours=4, seconds=30)).isoformat()}}
 
 
-def fetch(answer: httpx.Response) -> q.Quota:
+def fetch(answer: httpx.Response) -> Quota:
     http = httpx.Client(transport=httpx.MockTransport(lambda _: answer))
-    return q.fetch(http, Credentials("tok", None))
+    return _quota.fetch(http, Credentials("tok", None))
 
 
-def styles(quota: q.Quota) -> set[str]:
+def styles(quota: Quota) -> set[str]:
     return {str(s.style) for s in q.render([("", quota)], NOW).spans}
 
 
@@ -62,10 +63,10 @@ def test_a_missing_window_and_a_passed_reset_are_unknown() -> None:
 
 
 def test_a_failed_read_keeps_the_figures_in_grey_and_says_why_without_any() -> None:
-    old = q.failed(fetch(httpx.Response(200, json=usage(37, 80))), "429")
+    old = _quota.failed(fetch(httpx.Response(200, json=usage(37, 80))), "429")
     assert "37%" in (text := q.render([("", old)], NOW).plain) and "old" in text
     assert not {q.GREEN, q.RED} & styles(old)
-    assert q.render([("bo", q.failed(None, "429"))], NOW).plain == "📊 bo  ❌ 429"
+    assert q.render([("bo", _quota.failed(None, "429"))], NOW).plain == "📊 bo  ❌ 429"
     with pytest.raises(ApiError, match="429"):
         fetch(httpx.Response(429, text="slow down"))
 
@@ -76,7 +77,7 @@ async def test_the_left_pane_ends_with_each_accounts_quota() -> None:
     tokens: list[str] = []
 
     def handle(req: httpx.Request) -> httpx.Response:
-        if str(req.url) != q.USAGE_URL:
+        if str(req.url) != _quota.USAGE_URL:
             return server.handle(req)
         tokens.append(req.headers["authorization"])
         return httpx.Response(200, json=usage(
