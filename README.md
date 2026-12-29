@@ -76,8 +76,9 @@ only that file's account.
   A sent message shows at once above the box as `⌨️ text ⏳`, until the transcript has it:
   a prompt typed into the tmux pane reaches the API several seconds after Enter, so the
   transcript is read again 0, 1, 2, 4 and 8 s after a send.
-- Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%)` = the host it
-  runs or last ran on, model and context size.
+- Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control` =
+  the host it runs or last ran on, model, context size, and the lane it is reached over:
+  `claude remote control`, `claude tmux pane`, `codex` or `agentknit`.
 
 ## Keys
 
@@ -286,7 +287,8 @@ Every session is reached over a `Lane` (`_base.py`), and `Agents` knows no lane 
 
 To add one: subclass `FileLane` (`_lanes.py`) when the census lists the sessions and each writes its
 transcript to a file: `_targets`, `_entries` and `send`. Else subclass `Lane`: `has`, `rows`,
-`feed`, `read` and `send`. Name in `can` the other operations it overrides. Then add it in
+`feed`, `read` and `send`. Name in `can` the other operations it overrides; set `name` if its
+harness has another lane. Then add it in
 `lanes()`, or in `_connect.py`, and to the cases of `tests/test_agents.py`. The TUI does not change.
 
 In `agentlanes`: `_connect.py` makes an `Agents` (`_agents.py`), the entry point, over every lane;

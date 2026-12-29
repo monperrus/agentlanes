@@ -75,6 +75,14 @@ def test_what_every_lane_does(tmp_path: Path, title: str) -> None:
             agents.rename(sid, "x")
 
 
+def test_each_lane_has_its_own_name(tmp_path: Path) -> None:
+    agents, ids, _ = fleet_of(FakeServer(), tmp_path)
+    assert {title: agents.lane_name(sid) for title, sid in ids.items()} == {
+        "alpha": "claude remote control", "stuck": "claude tmux pane",
+        "watch": "codex", "hud": "agentknit"}
+    assert agents.lane_name("gone") == ""
+
+
 def test_a_message_goes_over_the_lane_of_its_session(tmp_path: Path) -> None:
     agents, ids, typed = fleet_of(FakeServer(), tmp_path)
     for title in ("alpha", "stuck"):

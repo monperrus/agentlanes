@@ -48,6 +48,7 @@ class Asked:
 
 class ClaudeLane(Lane):
     kind = "claude"
+    name = "claude remote control"
     can = frozenset({"interrupt", "answer", "rename", "archive", "start", "open"})
 
     def __init__(self, http: httpx.Client, creds: CredentialsSource, *,

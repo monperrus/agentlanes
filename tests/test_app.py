@@ -1219,7 +1219,7 @@ async def test_footer_under_the_message_box() -> None:
                          panes=lambda: {s: Pane("cedar", "%3")})
     async with app.run_test(size=(120, 40)) as pilot:
         await until(pilot, lambda: str(app.query_one("#meter", Static).render()) == (
-            "💻 cedar · 🧠 opus-5-6 · ctx 89k/1M (9%)"))
+            "💻 cedar · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control"))
         assert app.query_one("#meter").region.y == app.query_one("#msg").region.bottom
         assert app.query_one("#meter").region.height == 1
 

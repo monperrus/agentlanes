@@ -31,6 +31,7 @@ def type_into_pane(typer: Typer, pane: _tmux.Pane, text: str, reading: Reading |
 
 class PaneLane(Lane):
     kind = "claude"
+    name = "claude tmux pane"
     can = frozenset({"interrupt", "answer", "press"})  # it answers by keys, not by `answer`
 
     def __init__(self, fleet: _restart.Fleet | None, typer: Typer = _tmux.type_into) -> None:

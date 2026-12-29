@@ -87,6 +87,10 @@ class Agents:
         """The lane that serves *sid*; None when no lane does any more."""
         return next((lane for lane in self.lanes if sid is not None and lane.has(sid)), None)
 
+    def lane_name(self, sid: str) -> str:
+        """What to call the lane that serves *sid*; "" when no lane does any more."""
+        return lane.name or lane.kind if (lane := self.lane_of(sid)) is not None else ""
+
     def _lane(self, sid: str) -> Lane:
         if (lane := self.lane_of(sid)) is None:
             raise Refused("this session is no longer listed")

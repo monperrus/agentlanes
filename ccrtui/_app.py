@@ -525,7 +525,8 @@ class RemoteSessions(App[None]):
                                   (whose, "dim"), (r.summary, "italic")))
 
     def _show_meter(self, r: SessionRow | None) -> None:
-        self.query_one("#meter", Static).update(Text(footer(r) if r is not None else ""))
+        self.query_one("#meter", Static).update(
+            Text(footer(r, self.agents.lane_name(r.id)) if r is not None else ""))
 
     @work(thread=True, group="diagnose")
     def _archive_if_gone(self, r: SessionRow) -> None:

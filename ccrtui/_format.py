@@ -14,8 +14,8 @@ def tokens(n: int) -> str:
     return f"{n / 1000:.0f}k" if n < 999_500 else f"{round(n / 1e6, 1):g}M"
 
 
-def footer(r: SessionRow) -> str:
-    """The line under the message box: host, model, context size. What is unknown is
+def footer(r: SessionRow, lane: str = "") -> str:
+    """The line under the message box: host, model, context size, lane. What is unknown is
     left out."""
     parts = []
     if r.host:
@@ -24,6 +24,8 @@ def footer(r: SessionRow) -> str:
         parts.append(f"🧠 {r.model.removeprefix('claude-')}")
     if r.context_max:
         parts.append(f"ctx {tokens(r.context_used)}/{tokens(r.context_max)} ({r.context_pct}%)")
+    if lane:
+        parts.append(f"🔌 {lane}")
     return " · ".join(parts)
 
 
