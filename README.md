@@ -130,6 +130,11 @@ Copy: drag the mouse over the transcript, `Ctrl+G` copies the selection (also in
 reaches you when the TUI runs over ssh (under tmux needs `set -s set-clipboard on`; the
 terminal must honour OSC 52 writes: kitty does by default, VTE terminals do not).
 
+Links in Claude's text, `file://` ones included, are OSC 8 hyperlinks, which the terminal opens.
+The TUI takes the mouse, so hold `Shift` (kitty: `Ctrl+Shift`) while clicking. Under tmux, the
+outer terminal needs the feature: `set -as terminal-features ',*:hyperlinks'`. A `file://`
+link of a session on another host names a file of that host.
+
 ## Stop hook
 
 [`agentlanes/_ending.py`](agentlanes/_ending.py), the parser of end-of-turn questions, is also a

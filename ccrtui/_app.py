@@ -14,7 +14,6 @@ from typing import Any, ClassVar, Self, cast
 
 import httpx
 from rich.console import RenderableType
-from rich.markdown import Markdown
 from rich.text import Text
 from textual import on, work
 from textual.actions import SkipAction
@@ -56,6 +55,7 @@ from agentlanes import (
 
 from . import _quota, _unwrap
 from ._format import age, footer
+from ._links import LinkedMarkdown
 
 DIALOG_LINES = 25  # last lines of a closed slash-command dialog shown
 SENT_POLLS = (0.0, 1.0, 2.0, 4.0, 8.0)  # seconds after a send to read the transcript again
@@ -87,7 +87,7 @@ def desktop_clipboard(text: str) -> bool:
 
 def render_entry(e: Entry) -> RenderableType:
     if e.kind == "assistant":
-        return Markdown(e.text)
+        return LinkedMarkdown(e.text)
     styles = {
         "you": ("📱 you ", "bold cyan"), "peer": (f"🔀 {e.who} ", "bold magenta"),
         "prompt": ("⌨️  ", "bold"), "tool": (f"🔧 {e.who} ", "green"),
