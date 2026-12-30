@@ -156,6 +156,18 @@ A reply with `"ok": false` is a failure, and its `error` is shown. `{"ok": true}
 queued: the message runs as the session's next turn, after the turn that runs if there is
 one. It cannot interrupt a turn.
 
+`/exit` and `/quit` are not sent as a message, which would run as a prompt, but as
+
+```
+{"cmd": "stop"}
+{"ok": true}
+```
+
+The reply only means that the session was asked to exit, so the lane then asks for its `status`,
+for up to 8 s: it is gone once the socket is, exits after its turn when it is `busy`, and has
+ignored the request when it is idle and still there. The row of one that is gone is hidden at once;
+a session resumed later has the same id and another `x-fleet.started_at`, and is listed.
+
 ## Limits
 
 - `codex queue` reaches the threads of the account it runs as: a Codex session of another

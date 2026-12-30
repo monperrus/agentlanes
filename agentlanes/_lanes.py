@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import _bridge
-from ._base import Lane, Reading, Sent
+from ._base import LEAVE, Lane, NotSent, Reading, Sent
 from ._hosts import Run, on_host
 from ._model import Entry, SessionRow, _clip, asks_you, security_level, tool_summary
 from ._tmux import Pane, pane_of
@@ -342,6 +342,38 @@ CONTROL_SCRIPT = (
 )
 
 
+# Asks the session behind a control socket to exit and waits for it: "gone" once nothing answers
+# there; "busy" when a turn runs, after which it exits; "ignored" when it is idle and still there
+# at the end. Else the server's refusal. One script, not one ssh per question.
+STOP_SCRIPT = (
+    "import json,socket,sys,time\n"
+    "def ask(cmd):\n"
+    "    with socket.socket(socket.AF_UNIX) as s:\n"
+    "        s.settimeout(5)\n"
+    "        s.connect(sys.argv[1])\n"
+    "        s.sendall((json.dumps({'cmd':cmd})+'\\n').encode())\n"
+    "        return json.loads(s.makefile('rb').readline() or b'{}')\n"
+    "said=ask('stop')\n"
+    "if said.get('ok') is True:\n"
+    "    said={'ok':True,'state':'ignored'}\n"
+    "    end=time.monotonic()+float(sys.argv[2])\n"
+    "    while time.monotonic()<end:\n"
+    "        try:\n"
+    "            now=ask('status')\n"
+    "        except (ConnectionRefusedError,FileNotFoundError):\n"
+    "            said['state']='gone'\n"
+    "            break\n"
+    "        except OSError:\n"
+    "            now={}\n"
+    "        if now.get('busy'):\n"
+    "            said['state']='busy'\n"
+    "            break\n"
+    "        time.sleep(.2)\n"
+    "print(json.dumps(said))\n"
+)
+STOP_WAIT = 8  # seconds an idle session has to exit: it looks for the request twice a second
+
+
 def control_request(run: Run, host: str, here: str, path: str, request: Json) -> Json:
     """One *request* to the control socket at *path* on *host*; its reply as a dict."""
     argv = ["python3", "-c", CONTROL_SCRIPT, path, json.dumps(request)]
@@ -350,12 +382,36 @@ def control_request(run: Run, host: str, here: str, path: str, request: Json) ->
 
 
 class AgentknitLane(FileLane):
-    """agentknit sessions: the journal to read, the control socket to send."""
+    """agentknit sessions: the journal to read, the control socket to send and to end one."""
 
     kind = "agentknit"
 
+    def __init__(self, run: Run, here: str) -> None:
+        super().__init__(run, here)
+        self.left: dict[str, str] = {}  # row id → start time of a session that `/exit` ended
+
     def _targets(self, cards: list[Json]) -> dict[str, Target]:
-        return agentknit_targets(cards)
+        """Without those that `/exit` ended: a census that began before still has them. One resumed
+        since has the same id and another start time."""
+        found = agentknit_targets(cards)
+        self.left = {sid: at for sid, at in self.left.items()
+                     if sid in found and found[sid].started_at == at}
+        return {sid: t for sid, t in found.items() if sid not in self.left}
+
+    def _leave(self, t: Target) -> Sent:
+        """End the session of *t*, once its turn is over if one runs."""
+        argv = ["python3", "-c", STOP_SCRIPT, t.control, str(STOP_WAIT)]
+        reply: Json = json.loads(self.run(on_host(t.host, shlex.join(argv), self.here)))
+        if reply.get("ok") is not True:
+            raise OSError(f"control socket: {reply.get('error') or reply}")
+        if reply.get("state") == "busy":
+            return Sent(echoed=False, note=f"👋 {t.title} exits once its turn is over")
+        if reply.get("state") != "gone":
+            raise NotSent("it was asked to exit and is still there: its program is too old to "
+                          "act on that, exit it in its terminal")
+        self.left[t.id] = t.started_at
+        self.targets = {sid: x for sid, x in self.targets.items() if sid != t.id}
+        return Sent(echoed=False, left=True, note="it has exited")
 
     def _entries(self, lines: list[str]) -> list[Entry]:
         return agentknit_entries(lines)
@@ -367,6 +423,8 @@ class AgentknitLane(FileLane):
             raise LookupError(f"{sid} is not an agentknit session of the last census")
         if not t.control:
             raise LookupError(f"{sid} has no control socket")
+        if text.strip() in LEAVE:
+            return self._leave(t)
         reply = control_request(self.run, t.host, self.here, t.control,
                                 {"cmd": "send", "message": text})
         if reply.get("ok") is not True:

@@ -24,7 +24,7 @@ import httpx
 import keyring
 from keyring.errors import KeyringError
 
-from ._base import Lane, NotSent, Reading, Refused, Sent
+from ._base import LEAVE, Lane, NotSent, Reading, Refused, Sent
 from ._lanes import CODEX_QUEUE_SCHEME, CONTROL_SCHEME, status_of
 from ._model import Entry, Json, Permission, SessionRow, _call, _clip
 from ._tmux import RC_SCHEME, Pane
@@ -36,7 +36,6 @@ USER = "harness"
 AGENTS = ("agentknit", "claude")
 RECENT = 24 * 3600  # seconds an idle session stays listed after its last use
 PAGE = 50  # messages per read
-LEAVE = ("/exit", "/quit")  # handled here: to an agent behind ACP they are a prompt like another
 LEFT_GRACE = 60  # seconds after leaving a session in which its last turn may still be ending
 ELSEWHERE = (RC_SCHEME, "tmux://", CODEX_QUEUE_SCHEME, CONTROL_SCHEME)  # what the other lanes use
 
@@ -360,7 +359,7 @@ class AcpLane(Lane):
         s = self._session(sid)
         if text.strip() in LEAVE:
             self._leave(s)
-            return Sent(echoed=False, left=True)
+            return Sent(echoed=False, left=True, note="listed again once it is used again")
         try:
             self._call("POST", f"{s.path}/prompt_async", timeout=60,
                        body={"parts": [{"type": "text", "text": text}]})

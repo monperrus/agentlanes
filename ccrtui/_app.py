@@ -844,13 +844,15 @@ class RemoteSessions(App[None]):
         if not sent.echoed:
             self._later(self._drop_sent, sid, text)
         if sent.left:
-            self._later(self._left, sid)
+            self._later(self._left, sid, sent.note)
             return
+        if sent.note:
+            self._later(self.notify, sent.note)
         if sent.dialog.strip():
             self._later(self._show_dialog, text, sent.dialog)
         self._later(self._poll_soon, sid)
 
-    def _left(self, sid: str) -> None:
+    def _left(self, sid: str, note: str) -> None:
         """You left *sid*: its row goes. Back to the list first, or what you type next would reach
         the session that takes its place. If you type already, it goes once you leave the box."""
         if self._typing_to(sid) and not self.query_one("#msg", MessageBox).text:
@@ -858,7 +860,7 @@ class RemoteSessions(App[None]):
             self.screen.set_focus(self.query_one("#sessions", DataTable))
         title = r.title if (r := self._row(sid)) is not None else sid
         self._show_rows()
-        self.notify(f"👋 left {title}: listed again once it is used again")
+        self.notify(f"👋 left {title}: {note}")
 
     def _show_dialog(self, command: str, screen: str) -> None:
         """What the dialog *command* opened in the pane showed, before it was closed."""

@@ -6,7 +6,9 @@ import asyncio
 import json
 import os
 import shlex
+import socket
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -17,7 +19,7 @@ from ccremote import Credentials
 from ccremote.testing import OAUTH, TRUSTED, FakeServer
 from textual.widgets import RichLog
 
-from agentlanes import Sent, _lanes, _tmux, lanes
+from agentlanes import NotSent, Sent, _lanes, _tmux, lanes
 from agentlanes._lanes import (
     AgentknitLane,
     CodexLane,
@@ -353,6 +355,96 @@ def test_a_refused_control_request_is_an_error() -> None:
     lane.feed([AK_CARD])
     with pytest.raises(OSError, match="unknown cmd"):
         lane.send(f"agentknit-{SID}", "go on")
+
+
+@pytest.mark.parametrize("command", ["/exit", "/quit", " /exit\n"])
+def test_exit_ends_an_agentknit_session_and_is_no_prompt(command: str) -> None:
+    host = Host({}, reply='{"ok": true, "state": "gone"}\n')
+    lane, sid = AgentknitLane(host, "ash"), f"agentknit-{SID}"
+    lane.feed([AK_CARD])
+    sent = lane.send(sid, command)
+    assert sent.left and not sent.echoed
+    assert len(host.ran) == 1
+    assert shlex.split(host.ran[0][-1])[2:4] == [_lanes.STOP_SCRIPT, SOCKET]
+    assert not lane.has(sid) and lane.rows() == []
+    lane.feed([AK_CARD])  # a census that began before it exited
+    assert not lane.has(sid)
+    again = json.loads(json.dumps(AK_CARD))
+    again["x-fleet"]["started_at"] = "2026-12-28T09:00:00+0100"
+    lane.feed([again])  # resumed: the same id, started later
+    assert lane.has(sid)
+
+
+def test_exit_during_a_turn_keeps_the_session_listed_until_it_is_gone() -> None:
+    lane, sid = AgentknitLane(Host({}, reply='{"ok": true, "state": "busy"}'), "ash"), f"agentknit-{SID}"
+    lane.feed([AK_CARD])
+    sent = lane.send(sid, "/exit")
+    assert not sent.left and not sent.echoed and "once its turn is over" in sent.note
+    assert lane.has(sid)
+
+
+@pytest.mark.parametrize(("reply", "error", "why"), [
+    ('{"ok": true, "state": "ignored"}', NotSent, "too old"),
+    ('{"ok": false, "error": "unknown cmd: \'stop\'"}', OSError, "unknown cmd"),
+])
+def test_an_exit_that_did_nothing_is_said(reply: str, error: type[Exception], why: str) -> None:
+    lane, sid = AgentknitLane(Host({}, reply=reply), "ash"), f"agentknit-{SID}"
+    lane.feed([AK_CARD])
+    with pytest.raises(error, match=why):
+        lane.send(sid, "/exit")
+    assert lane.has(sid)
+
+
+@pytest.mark.parametrize(("behaviour", "state"), [
+    ("exits", "gone"), ("busy", "busy"), ("ignores", "ignored"), ("old", None)])
+def test_the_stop_script_on_a_real_socket(tmp_path: Path, behaviour: str, state: str | None) -> None:
+    path = tmp_path / "c.sock"
+    server = socket.socket(socket.AF_UNIX)
+    try:
+        server.bind(str(path))
+    except PermissionError:
+        pytest.skip("this sandbox refuses unix sockets")
+    server.listen()
+    asked: list[str] = []
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                cmd = json.loads(conn.makefile("rb").readline())["cmd"]
+                asked.append(cmd)
+                ok = cmd == "status" or behaviour != "old"
+                conn.sendall((json.dumps({"ok": ok, "busy": behaviour == "busy"}) + "\n").encode())
+            if behaviour == "exits" and asked.count("status") == 2:
+                path.unlink()
+                server.close()
+                return
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        out = subprocess.run([sys.executable, "-c", _lanes.STOP_SCRIPT, str(path), "1"],
+                             capture_output=True, text=True, timeout=20, check=False)
+    finally:
+        server.close()
+    assert out.returncode == 0, out.stderr
+    said = json.loads(out.stdout)
+    assert asked[0] == "stop" and said["ok"] is (state is not None) and said.get("state") == state
+
+
+async def test_exit_in_the_tui_drops_the_agentknit_row() -> None:
+    server = FakeServer()
+    server.add_session("alpha")
+    sid = f"agentknit-{SID}"
+    app = app_on(server, AgentknitLane(Host({}, reply='{"ok": true, "state": "gone"}'), "ash"),
+                 [AK_CARD])
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: sid in [r.id for r in app.rows])
+        app._switch(sid)
+        await pilot.press("m", *"/exit", "enter")
+        await until(pilot, lambda: sid not in [r.id for r in app.rows])
+        assert said(app, "left hud: it has exited")
 
 
 def test_control_request_parses_the_reply() -> None:

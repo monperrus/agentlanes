@@ -102,7 +102,7 @@ async def test_the_box_holds_its_place_when_focused_before_the_list_is_there() -
 
 async def test_leaving_a_session_does_not_take_the_focus_from_who_types_on() -> None:
     async with typing(FakeServer()) as (app, pilot, box, a, _):
-        app._left(a)
+        app._left(a, "it has exited")
         await pilot.pause(0.3)
         assert app.focused is box and app.current == a and box.text == "hello"
 

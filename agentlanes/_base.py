@@ -23,6 +23,7 @@ from ._restart import Origin
 from ._tmux import Pane
 from ._unattached import View
 
+LEAVE = ("/exit", "/quit")  # for a lane to act on where the agent would take them as a prompt
 API_FAILURES = (ApiError, httpx.HTTPError)
 FAILURES = (*API_FAILURES, OSError, ValueError, LookupError, subprocess.SubprocessError)
 
@@ -52,6 +53,7 @@ class Sent:
     dialog: str = ""  # the screen of the dialog that a slash command opened, closed since
     reading: Reading | None = None  # what the session showed just before
     left: bool = False  # it was a command to leave the session, which is no longer listed
+    note: str = ""  # what became of the session, for the user
 
 
 class NotSent(Exception):

@@ -285,7 +285,9 @@ sent on each lane is in [PROTOCOL.md](PROTOCOL.md).
   that runs it (so only for your own sessions).
 - agentknit: the transcript is the session's journal; a message is one `send` request on the
   session's control socket, which a session has only when it was started with
-  `--control-socket`. A session without one is not listed.
+  `--control-socket`. A session without one is not listed. `/exit` (or `/quit`) ends the session,
+  once its turn is over if one runs; the messages still queued there do not run. An `agentknit-tui`
+  too old to act on that stays, and you are told so.
 
 On the sessions of these two lanes the transcript is the last 256 KiB of the file, shown whole, and only
 `m` (type a message) and `Enter` (send) act. The other keys are refused with a message:
