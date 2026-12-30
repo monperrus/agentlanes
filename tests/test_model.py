@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import Any
+
+import pytest
 
 from agentlanes import _model
 from agentlanes._model import Entry, asks_you, last_assistant_text, render_event, select_sessions
@@ -254,6 +257,23 @@ def test_footer_line() -> None:
     assert _format.footer(_model.session_row(d)) == (
         "💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%)")
     assert _format.footer(_model.session_row({"id": "s"})) == ""
+
+
+@pytest.mark.parametrize(("facts", "level", "sandboxed", "shown"), [
+    ((True, "nono", "secure"), "secure", True, "🔒 secure"),
+    ((True, "nono", None), "nono", True, "🔒 nono"),
+    ((True, "bwrap", None), "bwrap", True, "🔒 bwrap"),
+    ((True, "codex", "workspace-write"), "codex workspace-write", True, "🔒 codex workspace-write"),
+    ((True, "claude-code", None), "claude-code", True, "🔒 claude-code"),
+    ((False, None, None), "no-sandbox", False, "🔓 no-sandbox"),
+    ((None, None, None), "", False, ""),
+])
+def test_security_level(facts: tuple[Any, ...], level: str, sandboxed: bool, shown: str) -> None:
+    x = dict(zip(("sandbox_activated", "sandbox_type", "sandbox_profile"), facts, strict=True))
+    assert _model.security_level(x) == level
+    row = _model.session_row({"id": "s", "x_security": level})
+    assert row.sandboxed is sandboxed and _format.footer(row) == shown
+    assert _model.security_level({}) == "", "a census that says nothing of it"
 
 
 def test_tokens() -> None:

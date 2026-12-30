@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import _bridge, _hosts, _tmux
-from ._model import SessionRow
+from ._model import SessionRow, security_level
 
 PREFIX = "pane-"  # row id: pane-<host>-<pid>, where a Remote Control session has cse_…
 CHOICE = re.compile(r"^\W*(\d)\. +(\S.*)$", re.MULTILINE)  # `❯ 1. Yes`
@@ -102,6 +102,7 @@ class Unattached:
     session: str
     pane: _tmux.Pane
     started_at: str
+    security: str = ""  # as `SessionRow.security`
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,7 @@ def from_cards(cards: list[dict[str, Any]]) -> dict[str, Unattached]:
             continue
         sid = f"{PREFIX}{pane.host}-{x['pid']}"
         out[sid] = Unattached(sid, c.get("name") or sid, x.get("cwd") or "", int(x["pid"]),
-                              x["session"], pane, x.get("started_at") or "")
+                              x["session"], pane, x.get("started_at") or "", security_level(x))
     return out
 
 
@@ -165,4 +166,5 @@ def row(u: Unattached, v: View | None) -> SessionRow:
         worker_status="" if v is None else "requires_action" if v.dialog
         else "running" if v.status == "busy" else "idle",
         bucket="completed" if v else "", summary="not on Remote Control: this is its tmux pane",
-        last_event_at=updated, context_pct=None, created_at=u.started_at, host=u.pane.host)
+        last_event_at=updated, context_pct=None, created_at=u.started_at, host=u.pane.host,
+        security=u.security)

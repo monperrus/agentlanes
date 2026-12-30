@@ -564,6 +564,18 @@ def test_an_agentknit_row_names_its_model(facts: Json, shown: str) -> None:
     assert footer(row) == shown
 
 
+@pytest.mark.parametrize(("lane", "card_"), [
+    (CodexLane(Host({}), "ash"), CODEX_CARD),
+    (_lanes.AgentknitLane(Host({}), "ash"), AK_CARD)])
+def test_security_level_only_once_the_census_confirms_it(lane: _lanes.FileLane, card_: Json) -> None:
+    cards = [{**card_, "x-fleet": {**card_["x-fleet"], "sandbox_activated": True,
+                                   "sandbox_type": "nono", "sandbox_profile": "secure"}}]
+    lane.feed(cards, confirmed=False)
+    assert [r.security for r in lane.rows()] == [""]
+    lane.feed(cards)
+    assert [r.security for r in lane.rows()] == ["secure"]
+
+
 def test_a_codex_row_does_not_take_its_backend_for_a_model() -> None:
     card_ = {**CODEX_CARD, "x-fleet": {**CODEX_CARD["x-fleet"], "backend": "codex"}}
     target, = codex_targets([card_]).values()

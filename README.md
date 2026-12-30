@@ -63,7 +63,7 @@ only that file's account.
 - Left: the sessions that need you (❓) at the top, then all others, the latest activity first,
   whatever runs them, reordered at each poll. The activity of a Remote Control session is the end of its last turn
   (`external_metadata.turn.ended_at`; the last event for a session the API gives none).
-  The first column is one icon. A session connected to claude.ai (a Claude Code process
+  The first column is one icon, with 🔒 below it when the session runs in a sandbox (see [Security level](#security-level)). A session connected to claude.ai (a Claude Code process
   runs it) shows its state: ❓ needs your attention (an open permission
   prompt or question, or a turn that ended asking you something), ❌ failed, ⏳ waiting on
   something it started (CI, a wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know, 💤 a
@@ -106,9 +106,20 @@ only that file's account.
   While the box has the focus, nothing that comes in moves it or takes it away: it keeps its
   place, its width and its session, even one that is gone meanwhile (its row leaves the list
   once you leave the box), and notifications show over the list.
-- Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control` =
-  the host it runs or last ran on, model, context size, and the lane it is reached over:
-  see [Lanes](#lanes). What is not known is left out, as the model of a Codex or ACP session.
+- Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control · 🔒 secure` =
+  the host it runs or last ran on, model, context size, the lane it is reached over
+  (see [Lanes](#lanes)) and its [security level](#security-level). What is not known is left out, as the model of a Codex or ACP session.
+
+### Security level
+
+What confines a session, as the census found it on its host at most 5 min ago:
+
+- `🔒 secure`, `🔒 super-secure`, `🔒 top-secret`: the whole session runs in nono, at that level of `nono-agent.py`.
+  `🔒 bwrap` or `🔒 firejail`: in that sandbox.
+- `🔒 codex workspace-write`, `🔒 claude-code`: only the commands it runs are confined, by the harness's own sandbox.
+- `🔓 no-sandbox`: nothing confines it. No icon in the list.
+- Nothing: not known, as before the first census is done, for an ACP agent, for a host the census does not reach, and with
+  `--send-via api`.
 
 ## Keys
 

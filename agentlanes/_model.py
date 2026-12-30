@@ -16,6 +16,7 @@ from ._ending import QUESTION_ID, asks
 
 Json = dict[str, Any]
 
+NO_SANDBOX = "no-sandbox"  # the security level of a session that nothing confines
 UNCONFIRMED = "💤"  # a remembered session the running census has not found yet
 NEEDS_YOU = "❓"  # it needs your attention: an open prompt, or a turn that ended asking you
 
@@ -77,6 +78,12 @@ class SessionRow:
     confirmed: bool = True  # False: listed by the last start's census, not yet by this one's
     context_used: int = 0  # tokens
     context_max: int = 0  # tokens; 0 when unknown
+    security: str = ""  # security level (`security_level`), NO_SANDBOX included; "" when unknown
+
+    @property
+    def sandboxed(self) -> bool:
+        """Known to run in a sandbox."""
+        return self.security not in ("", NO_SANDBOX)
 
     @property
     def where(self) -> str:
@@ -98,6 +105,18 @@ class SessionRow:
         """Not archived and no Claude Code process connected to claude.ai (one may still run:
         `_diagnose` asks its host)."""
         return not self.connected and not self.archived
+
+
+def security_level(x: Json) -> str:
+    """The security level in a census card's `x-fleet`. A sandbox around the whole session has the
+    level it was started at (nono: `secure`), else its name; the harness's own, around its commands
+    only, is named with its policy (`codex workspace-write`). "" when the census does not know."""
+    if x.get("sandbox_activated") is False:
+        return NO_SANDBOX
+    if not x.get("sandbox_activated"):
+        return ""
+    kind, profile = x.get("sandbox_type") or "sandbox", x.get("sandbox_profile") or ""
+    return str(profile if kind == "nono" and profile else f"{kind} {profile}".rstrip())
 
 
 def session_row(d: Json) -> SessionRow:
@@ -124,6 +143,7 @@ def session_row(d: Json) -> SessionRow:
         model=meta.get("model") or (d.get("config") or {}).get("model") or "",
         context_used=int(usage.get("used_tokens") or 0),
         context_max=int(usage.get("max_tokens") or 0),
+        security=d.get("x_security") or "",
     )
 
 

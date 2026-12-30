@@ -22,6 +22,7 @@ from ._model import (
     asks_you,
     last_assistant_text,
     render_event,
+    security_level,
     select_sessions,
     seq,
     track_permission,
@@ -71,6 +72,7 @@ class ClaudeLane(Lane):
         # on the phone's lane. Never from one to the other.
         self.types, self.typer = types, typer
         self.panes: Mapping[str, _tmux.Pane] = {}
+        self.security: dict[str, str] = {}  # session → its security level, as the last census saw it
         self.live: list[SessionRow] = []
         self.archived: list[SessionRow] = []
         self.asks: dict[str, Asked] = {}  # session in a MAY_ASK bucket → its last message
@@ -119,6 +121,8 @@ class ClaudeLane(Lane):
              panes: Mapping[str, _tmux.Pane] | None = None) -> None:
         if confirmed:  # a pane of then may hold anything now
             self.panes = _tmux.panes_from_cards(cards) if panes is None else panes
+            self.security = {sid: security_level(c.get("x-fleet") or {}) for c in cards
+                             if (sid := _tmux.rc_session(c))}
 
     def refresh(self) -> list[str]:
         """List every account's sessions. One that fails does not hide the others."""
@@ -140,7 +144,8 @@ class ClaudeLane(Lane):
             for d in mine:
                 owners[d["id"]] = acct
                 raw.append({**d, "x_account": acct.label if several else "",
-                            "x_host": self._host_of(d["id"])})
+                            "x_host": self._host_of(d["id"]),
+                            "x_security": self.security.get(d["id"], "")})
         if ok:
             self.account_of = owners
             self.live = select_sessions(raw, asking=self._asking(raw))

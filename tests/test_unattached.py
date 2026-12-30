@@ -43,6 +43,12 @@ def test_only_claude_sessions_with_a_pane_and_no_remote_control() -> None:
     assert (u.title, u.session, u.pane) == ("tinydiamond", "f5186", Pane("willow", "%94", "/tmp/s"))
 
 
+def test_its_security_level() -> None:
+    c = card()
+    c["x-fleet"] |= {"sandbox_activated": True, "sandbox_type": "nono", "sandbox_profile": "secure"}
+    assert row(from_cards([c])["pane-willow-42"], None).security == "secure"
+
+
 def test_row_state_and_options() -> None:
     u = from_cards([card()])["pane-willow-42"]
     asks = View(True, ASKS, ASKS, "waiting")

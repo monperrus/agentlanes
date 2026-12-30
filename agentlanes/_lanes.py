@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 from . import _bridge
 from ._base import Lane, Reading, Sent
 from ._hosts import Run, on_host
-from ._model import Entry, SessionRow, _clip, asks_you, tool_summary
+from ._model import Entry, SessionRow, _clip, asks_you, security_level, tool_summary
 from ._tmux import Pane, pane_of
 
 Json = dict[str, Any]
@@ -48,6 +48,7 @@ class Target:
     pane: Pane | None = None  # its tmux pane, when the card lists one
     started_at: str = ""
     model: str = ""
+    security: str = ""  # as `SessionRow.security`
 
 
 def _row(t: Target, kind: str, confirmed: bool = True) -> SessionRow:
@@ -55,7 +56,9 @@ def _row(t: Target, kind: str, confirmed: bool = True) -> SessionRow:
     return SessionRow(
         id=t.id, title=t.title, connected=True, archived=False, worker_status="running",
         bucket="completed", summary=f"{kind} · {t.cwd}", last_event_at="", context_pct=None,
-        created_at=t.started_at, host=t.host, model=t.model, harness=kind, confirmed=confirmed)
+        created_at=t.started_at, host=t.host, model=t.model, harness=kind, confirmed=confirmed,
+        # one remembered may have been started again since, outside its sandbox
+        security=t.security if confirmed else "")
 
 
 def _tail(run: Run, host: str, here: str, path: str) -> str:
@@ -165,7 +168,8 @@ def codex_targets(cards: list[Json]) -> dict[str, Target]:
             id=f"codex-{thread}", title=c.get("name") or thread, host=x.get("host") or "",
             cwd=x.get("cwd") or "", thread=thread, journal=rollout,
             pane=next((p for u in urls if (p := pane_of(u))), None),
-            started_at=x.get("started_at") or "", model=x.get("model") or "")
+            started_at=x.get("started_at") or "", model=x.get("model") or "",
+            security=security_level(x))
     return out
 
 
@@ -322,7 +326,8 @@ def agentknit_targets(cards: list[Json]) -> dict[str, Target]:
             id=f"agentknit-{sid}", title=c.get("name") or sid, host=x.get("host") or "",
             cwd=x.get("cwd") or "", thread=sid, journal=journal, control=control,
             pane=next((p for u in urls if (p := pane_of(u))), None),
-            started_at=x.get("started_at") or "", model=agentknit_model(x))
+            started_at=x.get("started_at") or "", model=agentknit_model(x),
+            security=security_level(x))
     return out
 
 

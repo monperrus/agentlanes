@@ -15,8 +15,8 @@ def tokens(n: int) -> str:
 
 
 def footer(r: SessionRow, lane: str = "") -> str:
-    """The line under the message box: host, model, context size, lane. What is unknown is
-    left out."""
+    """The line under the message box: host, model, context size, lane, security level. What
+    is unknown is left out."""
     parts = []
     if r.host:
         parts.append(f"💻 {r.host}")
@@ -26,6 +26,8 @@ def footer(r: SessionRow, lane: str = "") -> str:
         parts.append(f"ctx {tokens(r.context_used)}/{tokens(r.context_max)} ({r.context_pct}%)")
     if lane:
         parts.append(f"🔌 {lane}")
+    if r.security:
+        parts.append(f"{'🔒' if r.sandboxed else '🔓'} {r.security}")
     return " · ".join(parts)
 
 

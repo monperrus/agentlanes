@@ -518,7 +518,7 @@ class RemoteSessions(App[None]):
         """A row's cells, two lines each: a narrow list leaves its width to the transcript."""
         # Text: DataTable reads a str as markup
         what = " · ".join(x for x in (r.harness, r.where) if x)
-        return (self._mark(r),
+        return (self._mark(r) + ("\n🔒" if r.sandboxed else ""),
                 Text.assemble(r.title[:40].replace("\n", " "), "\n", (what[:40], "dim")),
                 Text.assemble(age(r.last_event_at), "\n", (age(r.created_at), "dim")))
 

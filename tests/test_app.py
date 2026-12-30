@@ -1224,6 +1224,32 @@ async def test_footer_under_the_message_box() -> None:
         assert app.query_one("#meter").region.height == 1
 
 
+async def test_padlock_in_the_list_and_security_level_in_the_line(tmp_path: Path) -> None:
+    server = FakeServer()
+    facts = {"confined": (True, "nono", "secure"), "open": (False, None, None), "unknown": None}
+    ids = {title: server.add_session(title) for title in facts}
+    cards = [{"name": t, "supportedInterfaces": [
+                  {"url": "claude-remote-control://session_" + ids[t].removeprefix("cse_")}],
+              "x-fleet": {"harness": "claude", "host": "h"} | (dict(zip(
+                  ("sandbox_activated", "sandbox_type", "sandbox_profile"), f, strict=True)) if f else {})}
+             for t, f in facts.items()]
+    fleet = Fleet(cards=lambda: cards, state=tmp_path / "origins.json", run=lambda argv: "", here="h")
+    app = RemoteSessions(server.client(), lambda: Credentials(OAUTH, TRUSTED), interval=0.2,
+                         panes=fleet.census, restarter=fleet)
+    async with app.run_test(size=(120, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+
+        def padlocks() -> dict[str, bool]:
+            return {t: "🔒" in str(table.get_row(sid)[0]) for t, sid in ids.items()
+                    if sid in [r.id for r in app.rows]}
+        await until(pilot, lambda: padlocks() == {"confined": True, "open": False, "unknown": False})
+        for title, end in (("confined", "🔒 secure"), ("open", "🔓 no-sandbox"),
+                           ("unknown", "🔌 claude remote control")):
+            table.move_cursor(row=table.get_row_index(ids[title]))
+            await until(pilot, lambda end=end: str(  # type: ignore[misc]
+                app.query_one("#meter", Static).render()).endswith(end))
+
+
 @pytest.mark.parametrize("gone", ["#msg", "#log", "#info", "#meter"])
 async def test_a_highlight_while_the_app_closes_is_dropped(gone: str) -> None:
     """Closing removes the widgets one by one; a row highlight still queued then finds

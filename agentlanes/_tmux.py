@@ -70,15 +70,20 @@ def bridge_op(pane: Pane, op: str, **more: Any) -> dict[str, Any]:
             "socket": pane.socket, **more}
 
 
+def rc_session(card: dict[str, Any]) -> str:
+    """`cse_<id>` of a census card with a Remote Control interface, else ""."""
+    urls = [i.get("url", "") for i in card.get("supportedInterfaces") or []]
+    rc = next((u for u in urls if u.startswith(RC_SCHEME)), None)
+    return "cse_" + rc.removeprefix(RC_SCHEME) if rc else ""
+
+
 def panes_from_cards(cards: list[dict[str, Any]]) -> dict[str, Pane]:
     """`cse_<id>` → Pane, for every card that has both a Remote Control and a tmux interface."""
     out: dict[str, Pane] = {}
     for c in cards:
-        urls = [i.get("url", "") for i in c.get("supportedInterfaces") or []]
-        rc = next((u for u in urls if u.startswith(RC_SCHEME)), None)
-        pane = pane_of_card(c)
-        if rc and pane:
-            out["cse_" + rc.removeprefix(RC_SCHEME)] = pane
+        sid, pane = rc_session(c), pane_of_card(c)
+        if sid and pane:
+            out[sid] = pane
     return out
 
 
