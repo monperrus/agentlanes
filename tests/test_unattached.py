@@ -193,6 +193,10 @@ async def test_a_message_goes_to_its_pane_and_the_row_leaves_once_attached(tmp_p
         await pilot.press("m", *"/remote-control", "enter")
         await until(pilot, lambda: typed == [(Pane("willow", "%94", "/tmp/s"), "/remote-control")])
         fleet.view = {"screen": "❯", "bridge": "session_016xA"}
+        await until(pilot, lambda: app.agents.rows() == [])
+        await pilot.pause(0.5)  # polls go on
+        assert [r.id for r in app.rows] == ["pane-willow-42"], "until the box is left"
+        await pilot.press("escape")
         await until(pilot, lambda: app.rows == [])
 
 

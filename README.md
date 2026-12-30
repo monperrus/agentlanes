@@ -103,6 +103,9 @@ only that file's account.
   A sent message shows at once above the box as `⌨️ text ⏳`, until the transcript has it:
   a prompt typed into the tmux pane reaches the API several seconds after Enter, so the
   transcript is read again 0, 1, 2, 4 and 8 s after a send.
+  While the box has the focus, nothing that comes in moves it or takes it away: it keeps its
+  place, its width and its session, even one that is gone meanwhile (its row leaves the list
+  once you leave the box), and notifications show over the list.
 - Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control` =
   the host it runs or last ran on, model, context size, and the lane it is reached over:
   see [Lanes](#lanes). What is not known is left out, as the model of a Codex or ACP session.

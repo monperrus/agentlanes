@@ -284,6 +284,10 @@ class RemoteSessions(App[None]):
     #outbox { height: auto; max-height: 30%; padding: 0 1; color: $text-muted; display: none; }
     #msg { height: auto; max-height: 50%; }
     #meter { height: auto; padding: 0 1; color: $text-muted; }
+    /* While you type in the message box, popups show over the list, not over the box */
+    .typing ToastRack { align: left bottom; }
+    .typing ToastHolder { align-horizontal: left; }
+    .typing Toast { max-width: 100%; }
     Prompt { align: center middle; }
     #dialog { width: 70; height: auto; padding: 1 2; border: thick $accent; background: $surface; }
     """
@@ -379,6 +383,34 @@ class RemoteSessions(App[None]):
             self.set_interval(PANES_EVERY, self.refresh_panes)
         self.refresh_activity()
         self.set_interval(ACTIVITY_EVERY, self.refresh_activity)
+        self.watch(self.screen, "focused", self._hold_layout, init=False)
+
+    # --- typing --------------------------------------------------------------
+
+    @property
+    def _typing(self) -> str | None:
+        """The session whose message box has the focus, or gets it back with the terminal
+        window's: Textual takes the focus away while another window has it."""
+        focused = self.focused or self._last_focused_on_app_blur
+        return self.current if isinstance(focused, MessageBox) else None
+
+    def _hold_layout(self) -> None:
+        """While you type, the message box keeps its place and its width, whatever the list and
+        the line under the box come to say, and popups stay over the list."""
+        base = self.screen_stack[0]
+        typing = self._typing is not None
+        if typing == base.has_class("typing"):
+            return
+        try:
+            left, meter = self.query_one("#left"), self.query_one("#meter")
+        except NoMatches:  # the app is closing, its widgets are being removed
+            return
+        width = left.region.width if typing else None
+        left.styles.width = width
+        meter.styles.height = meter.region.height if typing else None
+        for rack in base.query("ToastRack"):
+            rack.styles.width = width
+        base.set_class(typing, "typing")
 
     # --- data ----------------------------------------------------------------
 
@@ -453,8 +485,12 @@ class RemoteSessions(App[None]):
         self._later(self._sweep)
 
     def _show_rows(self) -> None:
-        typing = self.current if isinstance(self.focused, MessageBox) else None
+        typing = self._typing
         rows = self.agents.rows(self.show_archived, keep=typing)
+        if typing not in [r.id for r in rows] and (kept := self._row(typing)) is not None:
+            # No lane lists it any more. Were its row to go, the cursor, and with it what you
+            # type, would go to another session.
+            rows.insert(self.rows.index(kept), kept)
         t = self.query_one("#sessions", DataTable)
         same_order = [r.id for r in rows] == [r.id for r in self.rows] and t.row_count
         self.rows = rows
@@ -490,7 +526,7 @@ class RemoteSessions(App[None]):
     def _typing_to(self, sid: str) -> bool:
         """The message box has the focus, for *sid*: were its row to go, the keys being
         typed would reach another session, or act on the list."""
-        return sid == self.current and isinstance(self.focused, MessageBox)
+        return sid == self._typing
 
     def _sweep(self) -> None:
         """Archive the disconnected sessions that no process runs. Their hosts are asked first: a
@@ -582,6 +618,7 @@ class RemoteSessions(App[None]):
                 self._switch(sid)
                 self._open(sid)
                 self._show_info()
+                self.call_after_refresh(self._hold_layout)  # the box may have had the focus first
             except NoMatches:  # the app is closing, its widgets are being removed
                 pass
 
@@ -813,9 +850,10 @@ class RemoteSessions(App[None]):
 
     def _left(self, sid: str) -> None:
         """You left *sid*: its row goes. Back to the list first, or what you type next would reach
-        the session that takes its place."""
-        if self._typing_to(sid):
-            self.action_focus_list()
+        the session that takes its place. If you type already, it goes once you leave the box."""
+        if self._typing_to(sid) and not self.query_one("#msg", MessageBox).text:
+            # not focus(), which acts later: _show_rows keeps the row of a focused box
+            self.screen.set_focus(self.query_one("#sessions", DataTable))
         title = r.title if (r := self._row(sid)) is not None else sid
         self._show_rows()
         self.notify(f"👋 left {title}: listed again once it is used again")
@@ -1035,9 +1073,10 @@ class RemoteSessions(App[None]):
             self.attaching.discard(sid)
 
     def _attached(self, sid: str, new: str) -> None:
-        """Its row is the one on Remote Control now: go there with it."""
+        """Its row is the one on Remote Control now: go there with it, and with what you typed."""
         here = self.current == sid
-        self.drafts.setdefault(new, self.drafts.pop(sid, ""))
+        draft = self.drafts.pop(sid, "")
+        self.drafts.setdefault(new, self.query_one("#msg", MessageBox).text if here else draft)
         self._show_rows()
         ids = [r.id for r in self.rows]
         if here and new in ids:
