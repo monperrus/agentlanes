@@ -1255,3 +1255,14 @@ async def test_text_from_outside_is_shown_as_is_never_as_markup() -> None:
                              app.screen._compositor.render_strips())
         # in the list, the info line and the popup
         await until(pilot, lambda: shown().count(title) == 3)
+
+
+async def test_what_a_worker_brings_once_the_app_has_closed_is_dropped() -> None:
+    """A fetch under way at exit lands when no screen is left."""
+    server = FakeServer()
+    server.add_session("alpha")
+    app = make(server)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await until(pilot, lambda: app.current is not None)
+    for land in (app._show_rows, app._show_quotas, app._hold_layout):
+        await asyncio.to_thread(app._later, land)

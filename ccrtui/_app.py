@@ -17,7 +17,7 @@ from rich.console import RenderableType
 from rich.text import Text
 from textual import on, work
 from textual.actions import SkipAction
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, ScreenStackError
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
@@ -397,6 +397,8 @@ class RemoteSessions(App[None]):
     def _hold_layout(self) -> None:
         """While you type, the message box keeps its place and its width, whatever the list and
         the line under the box come to say, and popups stay over the list."""
+        if not self.screen_stack:  # the app has closed
+            return
         base = self.screen_stack[0]
         typing = self._typing is not None
         if typing == base.has_class("typing"):
@@ -420,7 +422,7 @@ class RemoteSessions(App[None]):
         def guarded() -> None:
             try:
                 fn(*args)
-            except NoMatches:
+            except (NoMatches, ScreenStackError):  # its widgets are gone, or its screen too
                 pass
         try:
             self.call_from_thread(guarded)
