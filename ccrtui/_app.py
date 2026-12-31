@@ -276,6 +276,7 @@ class RemoteSessions(App[None]):
     CSS = """
     #left { width: auto; max-width: 50%; height: 1fr; }
     #sessions { width: auto; max-width: 100%; height: 1fr; }
+    #lacks { width: auto; max-width: 100%; height: auto; padding: 0 1; color: $text-muted; }
     #quota { width: auto; max-width: 100%; height: auto; padding: 0 1; background: $boost; }
     #right { width: 1fr; height: 1fr; }
     #info { height: auto; padding: 0 1; background: $boost; }
@@ -330,6 +331,9 @@ class RemoteSessions(App[None]):
         self.agents = connect(http, creds, fleet=restarter, panes=panes, typer=typer,
                               platform=platform, accounts=accounts, history=history,
                               others=lanes or [])
+        # Why the list may lack sessions, said below it; "" once a census is done
+        self.lacks = ("⏳ waiting for the fleet census" if panes is not None else
+                      "💡 no fleet census: Remote Control and ACP only")
         self.attaching: set[str] = set()  # sessions being put on Remote Control
         self.starting: set[str] = set()  # sessions whose start is under way
         self.started: dict[str, datetime] = {}  # session → when it was last started
@@ -354,6 +358,7 @@ class RemoteSessions(App[None]):
             with Vertical(id="left"):
                 yield DataTable(id="sessions", cursor_type="row", zebra_stripes=True,
                                 header_height=2)
+                yield Static(self.lacks, id="lacks", markup=False)
                 yield Static(id="quota")
             with Vertical(id="right"):
                 yield Static(id="info")
@@ -824,11 +829,19 @@ class RemoteSessions(App[None]):
             self.agents.census()
         except FAILURES as err:
             self._later(self._fail, err)
+            self._later(self._show_lacks, "⚠️ the last fleet census failed")
         else:
+            self._later(self._show_lacks, "")
             self._later(self._show_rows)
             self._later(self.action_refresh)
             self._later(self.refresh_activity)
         self._later(self.refresh_accounts)
+
+    def _show_lacks(self, why: str) -> None:
+        self.lacks = why
+        line = self.query_one("#lacks", Static)
+        line.update(why)
+        line.display = bool(why)
 
     @work(thread=True, group="send")
     def send(self, sid: str, text: str) -> None:

@@ -99,7 +99,9 @@ async def test_the_left_pane_ends_with_each_accounts_quota() -> None:
         first, second = str(panel.render()).splitlines()
         assert "robert " in first and "37% 2h30m" in first
         assert "hazelbranch" in second and "91%" in second
-        table, right = app.query_one("#sessions", DataTable), app.query_one("#right")
-        assert panel.region.y == table.region.bottom and panel.region.bottom == right.region.bottom
+        table, lacks = app.query_one("#sessions", DataTable), app.query_one("#lacks", Static)
+        right = app.query_one("#right")
+        assert table.region.bottom == lacks.region.y and lacks.region.bottom == panel.region.y
+        assert panel.region.bottom == right.region.bottom
         assert panel.region.right <= right.region.x, "not under the transcript"
         assert len(tokens) <= 3, "not read at every poll of the list"

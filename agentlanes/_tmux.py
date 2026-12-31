@@ -11,6 +11,7 @@ command's dialog (`/cost`) is then read off the screen and closed with Escape.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import socket
 import subprocess
@@ -87,9 +88,22 @@ def panes_from_cards(cards: list[dict[str, Any]]) -> dict[str, Pane]:
     return out
 
 
-def cards(cmd: list[str] = AGENTS, timeout: float = 180) -> list[dict[str, Any]]:
-    """The fleet census's agent cards; raises OSError / CalledProcessError / ValueError.
+class NoCensus(FileNotFoundError):
+    """This machine has no census program."""
+
+
+def have_census() -> bool:
+    return os.path.isfile(AGENTS[0])
+
+
+def cards(cmd: list[str] | None = None, timeout: float = 180) -> list[dict[str, Any]]:
+    """The fleet census's agent cards; raises OSError (NoCensus without the program) /
+    CalledProcessError / ValueError.
     Exit 3 is a census with errors (a host down, a card without channel): its cards are good."""
+    if cmd is None:
+        if not have_census():
+            raise NoCensus(f"no fleet census: {AGENTS[0]} is missing")
+        cmd = AGENTS
     r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout)
     if r.returncode not in (0, PARTIAL):
         raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout, r.stderr)
@@ -97,7 +111,7 @@ def cards(cmd: list[str] = AGENTS, timeout: float = 180) -> list[dict[str, Any]]
     return data if isinstance(data, list) else data.get("agents", [])
 
 
-def census(cmd: list[str] = AGENTS, timeout: float = 180) -> dict[str, Pane]:
+def census(cmd: list[str] | None = None, timeout: float = 180) -> dict[str, Pane]:
     """Run the fleet census; raises OSError / CalledProcessError / ValueError on failure."""
     return panes_from_cards(cards(cmd, timeout))
 

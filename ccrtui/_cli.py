@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from agentlanes import HUMAN_PLATFORMS, Fleet, acp_url, discover, from_file, lanes
+from agentlanes import HUMAN_PLATFORMS, Fleet, acp_url, discover, from_file, have_census, lanes
 
 from ._app import RemoteSessions
 
@@ -33,15 +33,21 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--platform", default="web_claude_ai", choices=HUMAN_PLATFORMS,
                    help="client platform announced when sending; Claude Code treats the "
                         "text as typed by you in that app (default web_claude_ai)")
-    p.add_argument("--send-via", choices=("tmux", "api"), default="tmux",
-                   help="tmux (default): type your messages into the tmux pane running the "
+    p.add_argument("--send-via", choices=("tmux", "api"),
+                   help="tmux (default where there is a fleet census): type your messages into the tmux pane running the "
                         "session, found by the fleet census (~/bin/agents.py), over ssh; "
-                        "api: post them on the phone's lane")
+                        "api (default elsewhere): post them on the phone's lane; runs no census, so "
+                        "only sessions on Remote Control and ACP agents are listed")
     p.add_argument("--acp", metavar="URL",
                    help="Harness Remote daemon whose ACP agents are listed too, its password in "
                         "the keyring (remote-agent login); empty for none (default: acp.url in "
                         "~/.config/agentlanes/config.toml)")
     return p
+
+
+def send_via(asked: str | None) -> str:
+    """The lane of the messages to Claude Code: typing needs the census, which knows the panes."""
+    return asked or ("tmux" if have_census() else "api")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     with httpx.Client(timeout=20) as http:
         fleet = Fleet()
-        panes = fleet.census if a.send_via == "tmux" else None
+        panes = fleet.census if send_via(a.send_via) == "tmux" else None
         accounts = None if a.credentials else (
             lambda known: discover(fleet.hosts, fleet.run, fleet.here, known))
         RemoteSessions(http, creds, a.interval, a.history, a.platform, panes=panes,

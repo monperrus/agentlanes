@@ -18,6 +18,7 @@ import socket
 import subprocess
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -209,11 +210,12 @@ class Fleet:
 
     def locate(self, cse: str) -> Origin | None:
         """Where *cse* last ran: remembered, else searched for on every host, in parallel
-        (a host that does not answer is skipped)."""
+        (a host that does not answer is skipped); on this host only without a census program."""
         if cse in self.origins:
             return self.origins[cse]
         if not self.hosts:
-            self.census()
+            with suppress(_tmux.NoCensus):
+                self.census()
         script = find_script(cse)
 
         def search(host: str) -> Origin | None:

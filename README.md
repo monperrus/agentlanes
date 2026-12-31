@@ -16,9 +16,19 @@ ccremote-tui [--interval 5] [--history 100] [--credentials PATH] [--platform NAM
 ```
 
 Needs the claude.ai logins of Claude Code (`.credentials.json`, with its trusted-device
-token: transcripts, interrupts, answers and archiving require it), see [Accounts](#accounts), and
-the fleet census, `~/bin/agents.py`, to send messages and to list what is not on Remote Control. The ACP agents need a
+token: transcripts, interrupts, answers and archiving require it), see [Accounts](#accounts). The ACP agents need a
 password in the keyring, see [there](#acp-agents-through-harness-remote).
+
+### The fleet census
+
+`~/bin/agents.py` is a program that lists the agents running on every host. It is not part of this
+repository, and optional. [PROTOCOL.md](PROTOCOL.md#the-census-card) says what it has to print, to write your own.
+
+Without it, the Claude Code sessions on Remote Control, whatever their host, and the ACP agents are listed,
+read and written to: messages go over claude.ai (`--send-via api`). Missing are Codex, agentknit, the
+Claude Code sessions that have only a tmux pane, slash commands, the security level, and the accounts
+and hosts other than this one's. A line below the list says so. It also says when the first census is not done
+yet (it takes about 30 s) and when the last one failed: sessions may be missing then.
 
 ## Lanes
 
@@ -199,7 +209,7 @@ from the fleet census (`~/bin/agents.py list --scope operator --json`: a card wi
 every 5 min, and again before giving up on a session it did not map (a census with
 errors, exit 3, still counts: its cards are good). A session with no
 known pane gets nothing: the TUI says so and gives your text back to the box.
-`--send-via api` posts messages on the phone's lane instead.
+`--send-via api`, the default without a census program, posts messages on the phone's lane instead.
 
 A host is reached under the name the census gives it when `~/.ssh/config` has that name,
 else through its alias `<host>-<your login>`, else its only `<host>-*` alias, else by DNS:
@@ -355,7 +365,7 @@ from agentlanes import Fleet, connect, discover, from_file
 fleet = Fleet()
 agents = connect(httpx.Client(timeout=20), from_file(None), fleet=fleet, panes=fleet.census,
                  accounts=lambda known: discover(fleet.hosts, fleet.run, fleet.here, known))
-agents.census()  # about 30 s
+agents.census()  # about 30 s; raises NoCensus without ~/bin/agents.py: then leave out panes= and this line
 agents.discover()  # every account; without it, only this host's default one
 agents.refresh()
 agents.refresh_activity()

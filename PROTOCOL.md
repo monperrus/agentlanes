@@ -35,13 +35,45 @@ Sending to such a session is not possible.
 
 ## The census card
 
-Both lanes find their sessions in the agent cards of the fleet census
+The Codex and agentknit lanes find their sessions in the agent cards of the fleet census
 (`~/bin/agents.py list --scope operator --json`, run at start and every 5 min). A lane never
 runs the census itself: one takes 15 to 45 s over ssh to every host, and the list is drawn
 on the UI thread, so a lane that ran its own would freeze the TUI on every poll. The lanes
 list from the cards of the census the TUI ran for its session → pane map, so they are not
 listed with `--send-via api`, which runs no census. The census lists a card only while a
 process runs the session, so every card of these two harnesses stands for a live session.
+
+The program is any that answers this command: one JSON array of cards, or an object with that array
+under `agents`, on stdout. Exit status 0, or 3 when some hosts failed and the cards are good all
+the same. A card is an A2A agent card; a field that is missing is taken as not known. Fields common to all harnesses:
+
+| Field | Value | Used for |
+|---|---|---|
+| `name` | | the row's title, except on Remote Control, where claude.ai has it |
+| `supportedInterfaces[].url` | `tmux://<host>/<target>?pane=%25<N>&socket=<path>` | the tmux pane; `socket` left out for the default server |
+| `x-fleet.host`, `x-fleet.cwd` | | where it runs, and which hosts there are |
+| `x-fleet.started_at` | ISO 8601 | its age |
+| `x-fleet.sandbox_activated`, `sandbox_type`, `sandbox_profile` | `true` or `false`, `nono`, `secure` | the security level |
+
+### Claude Code
+
+| Field | Value | Used for |
+|---|---|---|
+| `x-fleet.harness` | `claude` | telling a session that has only a pane |
+| `supportedInterfaces[].url` | `claude-remote-control://session_<id>`, when on Remote Control | the session `cse_<id>` of claude.ai |
+| `x-fleet.pid`, `x-fleet.session` | the process, and its local session id | required without Remote Control: checked before typing |
+| `x-fleet.read[]` | `{"means": "claude-transcript", "address": "<transcript path>", "host": "<host>"}` | starting it again |
+
+A session on Remote Control:
+
+```json
+[{"name": "watch",
+  "supportedInterfaces": [
+    {"url": "claude-remote-control://session_01Example"},
+    {"url": "tmux://ash/main:0.0?pane=%251"}],
+  "x-fleet": {"harness": "claude", "host": "ash", "cwd": "/home/robert/watch", "pid": 4242,
+              "session": "f2630000-0000-4000-8000-000000000000", "started_at": "2026-12-27T17:00:00+0100"}}]
+```
 
 ### Codex
 

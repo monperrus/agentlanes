@@ -41,14 +41,15 @@ from ._pane import PaneLane
 from ._quota import Quota, Window
 from ._restart import Fleet, Origin
 from ._terminate import NotTerminated
-from ._tmux import Pane, type_into
+from ._tmux import NoCensus, Pane, have_census, type_into
 from ._unattached import View
 
 __all__ = [
     "API_FAILURES", "FAILURES", "HUMAN_PLATFORMS", "Account", "AcpLane",
     "AgentknitLane", "Agents",
     "ClaudeLane", "CodexLane", "CredentialsSource", "Diagnosis", "Entry", "FileLane", "Fleet",
-    "Json", "Lane", "NotSent", "NotStarted", "NotTerminated", "Origin", "Pane", "PaneLane",
+    "Json", "Lane", "NoCensus", "NotSent", "NotStarted", "NotTerminated", "Origin", "Pane", "PaneLane",
     "Permission", "Quota", "Reading", "Refused", "Sent", "SessionRow", "View", "Window", "acp_url", "allow",
-    "answer_for", "connect", "deny", "discover", "explain", "from_file", "lanes", "type_into",
+    "answer_for", "connect", "deny", "discover", "explain", "from_file",
+    "have_census", "lanes", "type_into",
 ]
