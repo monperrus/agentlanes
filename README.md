@@ -5,11 +5,13 @@ and the same keys to read, answer, message and interrupt them. It starts no serv
 
 It finds Claude Code sessions, on **Remote Control** (the ones you see in the Claude app /
 claude.ai/code) or only in a tmux pane, Codex and agentknit sessions, and the agents of a Harness
-Remote daemon. Each is reached over a [lane](#lanes). Built on [`ccremote`](../claude-remote-control)
+Remote daemon. Each is reached over a [lane](#lanes). Built on [`ccremote`](https://github.com/monperrus/claude-remote-control)
 (unofficial, reverse-engineered API of claude.ai).
 
 ```
-uv tool install .                         # ../claude-remote-control has to be there
+git clone https://github.com/monperrus/claude-remote-control  # ccremote, looked for in ../claude-remote-control
+git clone https://github.com/monperrus/agentlanes && cd agentlanes
+uv tool install .
 uv tool upgrade ccremote-tui --reinstall-package ccremote-tui     # after a change here: it is a copy
 ccremote-tui [--interval 5] [--history 100] [--credentials PATH] [--platform NAME]
              [--send-via tmux|api] [--acp URL]
