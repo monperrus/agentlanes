@@ -1,7 +1,10 @@
-# ccremote-tui
+# agentlanes
 
-Terminal UI over the coding agents that already run on your machines, whoever started them: one list, those that need you on top,
-and the same keys to read, answer, message and interrupt them. It starts no server and owns no agent: quit it, and they all go on.
+The coding agents that already run on your machines, whoever started them, in one list: those that need you on top,
+and one way to read, answer, message and interrupt them all. It starts no server and owns no agent: quit it, and they all go on.
+
+- `ccremote-tui`, a terminal UI: what most of this page is about.
+- `agentlanes`, the Python library under it, for your scripts and your agents: see [Development](#development).
 
 It finds Claude Code sessions, on **Remote Control** (the ones you see in the Claude app /
 claude.ai/code) or only in a tmux pane, Codex and agentknit sessions, and the agents of a Harness
