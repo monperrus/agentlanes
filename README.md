@@ -47,7 +47,8 @@ Claude Code is logged in as: each config dir (`~/.claude`, or any `~/.claude*` u
 `CLAUDE_CONFIG_DIR`) holding a `.credentials.json`, with its account in `.claude.json`
 `oauthAccount` (for `~/.claude` without one, in `~/.claude.json`). This host's dirs come first (`~/.claude`
 before the others), then the census hosts', over ssh; one account is used through the
-first dir found. Accounts are found again after each census, which may know new hosts;
+first dir found that has a token (a logout may leave an empty one). In a sandbox that cannot list `~`,
+the dirs tried are `~/.claude`, `$CLAUDE_CONFIG_DIR` and the names found on the other hosts. Accounts are found again after each census, which may know new hosts;
 an account stays while its host misses the census or does not answer, and goes once
 its host answers without it (logged out).
 `--send-via api` runs no census: only this host's accounts.

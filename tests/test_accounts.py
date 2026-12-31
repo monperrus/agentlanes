@@ -7,6 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 from ccremote import Credentials
 
 from agentlanes._accounts import EARLY, STALE, RemoteCredentials, discover, label_of
@@ -34,8 +35,9 @@ def fleet_run(homes: dict[str, Path], calls: list[str] | None = None):  # type: 
             calls.append(host)
         if host not in homes:
             raise subprocess.CalledProcessError(255, argv)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
         return subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True,
-                              env={**os.environ, "HOME": str(homes[host])}).stdout
+                              env={**env, "HOME": str(homes[host])}).stdout
     return run
 
 
@@ -81,6 +83,40 @@ def test_a_dir_without_login_or_without_account_is_skipped(tmp_path: Path) -> No
     (here / ".claude-noaccount" / ".claude.json").write_text("{}")
     (here / ".claude.json").write_text("not json")
     assert discover([], fleet_run({"here": here}), "here") == []
+
+
+def test_an_empty_token_is_no_login(tmp_path: Path) -> None:
+    here, cedar = tmp_path / "here", tmp_path / "cedar"
+    login(here, ".claude", "A", token="")  # logged out here: the other host's login serves
+    login(cedar, ".claude", "A")
+    login(cedar, ".claude-b", "B", token="")
+    homes = {"here": here, "cedar": cedar}
+    assert [(a.uuid, a.host) for a in discover(["cedar"], fleet_run(homes), "here")] == [
+        ("A", "cedar")]
+
+
+def test_a_home_that_cannot_be_listed_still_gives_its_own_logins(tmp_path: Path) -> None:
+    """A sandbox may allow the config dirs and not `ls ~`: the names seen on the other hosts are
+    tried, a login that is only a leftover there included."""
+    here, cedar = tmp_path / "here", tmp_path / "cedar"
+    login(here, ".claude", "A", token="mine")
+    login(here, ".claude-b", "B", token="mine")
+    login(cedar, ".claude", "A")
+    login(cedar, ".claude-b", "B", token="")
+    here.chmod(0o311)
+    try:
+        found = discover(["cedar"], fleet_run({"here": here, "cedar": cedar}), "here")
+        assert [(a.uuid, a.host, a.creds().access_token) for a in found] == [
+            ("A", "here", "mine"), ("B", "here", "mine")]
+    finally:
+        here.chmod(0o755)
+
+
+def test_remote_credentials_without_a_token_say_so() -> None:
+    creds = RemoteCredentials("cedar", "/x/.credentials.json", lambda argv: json.dumps(
+        {"claudeAiOauth": {"accessToken": "", "expiresAt": 0}}), "here")
+    with pytest.raises(LookupError, match="logged out on cedar"):
+        creds()
 
 
 def test_the_default_dir_is_found_when_its_account_is_inside_it(tmp_path: Path) -> None:
