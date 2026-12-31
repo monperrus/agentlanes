@@ -23,6 +23,9 @@ HOOK = Path(__file__).parent.parent / "agentlanes" / "_ending.py"
     "Q18.1 is still open: may I use it?",
     "❓ Q1.1: What task should I do?",
     "- Answers:\n  - Q1.2: this machine\n\n- Need from you:\n  - Q9.1: ok?",
+    "- Need from you: None. Q3.1 is still open: may I use it?",
+    "- Need from you: None new, Q3.1 is still open.",
+    "- Need from you: None, except Q3.1.",
 ])
 def test_asks(text: str) -> None:
     assert asks(text) and not unseen_question(text)
@@ -31,6 +34,8 @@ def test_asks(text: str) -> None:
 @pytest.mark.parametrize("text", [
     "", "Done.",
     "- Need from you: None",
+    "- Need from you: None. Q56.1 is withdrawn until a capture supports it.",
+    "**Need from you:** **None.** Q56.1 is withdrawn.",
     "- Need from you: Waiting for CI, eta 10:10 CET.",
     "- Decisions:\n  - Q3.1: took A, why not B?\n\n- Need from you: None",
     "- Answers:\n  - Q3.1 (which host?): cedar",

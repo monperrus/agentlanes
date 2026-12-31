@@ -3,8 +3,9 @@
 endings parsable.
 
 A question is a line with an id (`- Q4.1: merge?`). It counts anywhere after the last "Need
-from you"; in a message without that label, when the line starts with the id, has a "?" and
-is not under "Answers".
+from you", unless "None." follows that label: then only in a line where a "?" comes after the
+id (`None. Q4.1 is withdrawn` asks nothing). In a message without that label, it counts when the
+line starts with the id, has a "?" and is not under "Answers".
 
 Run as a script, this file is a Claude Code Stop hook (JSON on stdin). It refuses, once per
 turn, an ending that asks something `asks` does not see. Both sides are this file, so an
@@ -23,6 +24,8 @@ import sys
 
 QUESTION_ID = re.compile(r"\bQ\d+\.\d+\b")
 _LABEL = re.compile(r"\bneed(?:ed)? from you\b", re.IGNORECASE)
+_NONE = re.compile(r"\W*none\b\**\s*?(?:\.|$)", re.IGNORECASE | re.MULTILINE)
+_ID_ASKED = re.compile(r"\bQ\d+\.\d+\b.*\?")
 _ID_LINE = re.compile(r"^\W*Q\d+\.\d+\b.*\?", re.MULTILINE)
 # The "Answers" section, up to the next label of the end-of-turn block
 _ANSWERS = re.compile(r"^\W*answers\b\W*?(?:$|:).*?(?=^\W*(?:outcome|decisions|mental model|need)\b|\Z)",
@@ -44,7 +47,9 @@ def asks(text: str) -> bool:
     """Whether *text*, the last message of a turn, asks a question with an id."""
     labels = list(_LABEL.finditer(text))
     if labels:
-        return bool(QUESTION_ID.search(text, labels[-1].end()))
+        end = labels[-1].end()
+        asked = _ID_ASKED if _NONE.match(text, end) else QUESTION_ID
+        return bool(asked.search(text, end))
     return bool(_ID_LINE.search(_ANSWERS.sub("", text)))
 
 
