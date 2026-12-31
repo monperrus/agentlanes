@@ -29,7 +29,6 @@ from ._lanes import CODEX_QUEUE_SCHEME, CONTROL_SCHEME, status_of
 from ._model import Entry, Json, Permission, SessionRow, _call, _clip
 from ._tmux import RC_SCHEME, Pane
 
-URL = "https://harness.example.org"
 USER = "harness"
 # Asked even when they do not run yet, which starts them. The others are listed only while they
 # run: a look would start each of them again, for up to 10 s.
@@ -151,7 +150,7 @@ class AcpLane(Lane):
     name = "acp"
     can = frozenset({"interrupt", "answer", "rename"})
 
-    def __init__(self, url: str = URL, password: Callable[[str], str] = saved_password,
+    def __init__(self, url: str, password: Callable[[str], str] = saved_password,
                  transport: httpx.BaseTransport | None = None,
                  clock: Callable[[], float] = time.time, state: Path | None = None) -> None:
         """*state*: the file that keeps which sessions were left, for the next start."""

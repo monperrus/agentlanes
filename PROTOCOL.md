@@ -27,7 +27,7 @@ written: that is the session's latest activity, which places it in the list and 
 runs, ❓ when the turn ended with a question that has an id, else ✅. A session whose host does
 not answer keeps what was last seen of it; one never seen is placed by its start and shows ⚙️.
 
-A host reached only through agent-bridge (ash, seen from cedar) gets one signed request per
+A host reached only through agent-bridge gets one signed request per
 session instead, `{"op": "read", "harness": "codex"|"agentknit", "session": ID, "since": AT}`. It
 answers `{"at": AT, "tail": TEXT}`: when the transcript was last written (epoch seconds) and its
 last 256 KiB, left out when nothing was written since. The transcript pane reads it the same way.

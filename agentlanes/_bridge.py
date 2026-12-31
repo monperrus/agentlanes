@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from . import _config
+
 FLEET = Path.home() / "bin" / "fleet.json"
 REQUEST = [str(Path.home() / "bin" / "agent-bridge.py"), "request"]
 NO_ANSWER = 3  # its exit status when the operation was sent and no answer came
@@ -23,7 +25,10 @@ class NoAnswer(OSError):
 
 
 def bridged(host: str, here: str) -> bool:
-    """Whether *host* is reached only through the bridge, whose near end is this host."""
+    """Whether *host* is reached only through the bridge, whose near end is this host: as the
+    configuration file says (`_config`), else agent-fleet's."""
+    if (hosts := _config.bridged_hosts()) is not None:
+        return host in hosts and host != here
     try:
         cfg = json.loads(FLEET.read_text()).get("agent_bridge") or {}
     except (OSError, ValueError, AttributeError):

@@ -59,6 +59,18 @@ token and log that Claude Code out): an account whose host runs no Claude Code l
 token expire, and the TUI says once that its listing fails. `--credentials PATH` lists
 only that file's account.
 
+## Configuration file
+
+`~/.config/agentlanes/config.toml` holds what is particular to this machine. All of it is optional:
+
+```toml
+[acp]
+url = "https://harness.example.org"  # Harness Remote daemon whose agents are listed; none by default
+
+[bridge]
+hosts = ["laptop"]  # hosts that accept no ssh from this one: reached through agent-bridge
+```
+
 ## Screen
 
 - Left: the sessions that need you (❓) at the top, then all others, the latest activity first,
@@ -193,10 +205,11 @@ A host is reached under the name the census gives it when `~/.ssh/config` has th
 else through its alias `<host>-<your login>`, else its only `<host>-*` alias, else by DNS:
 the rule of the census itself. This holds for everything the TUI does over ssh.
 
-A host that accepts no ssh from here (ash, seen from cedar) is reached through agent-fleet's
+A host that accepts no ssh from here is reached through agent-fleet's
 `agent-bridge`: `~/bin/agent-bridge.py request HOST` shows the pane of a Claude Code session there and types into
-it, with the same result as over ssh, and reads the transcript of a Codex or agentknit one, to which nothing can be sent. It applies to the `hosts` of `~/bin/fleet.json` `agent_bridge`, when this
-host is its `rendezvous`; the operator of that host first allows it with `agent-bridge.py trust`. Nothing else goes
+it, with the same result as over ssh, and reads the transcript of a Codex or agentknit one, to which nothing can be sent. It applies to the hosts
+of `bridge.hosts` in the [configuration file](#configuration-file) or, without a `[bridge]` there, to the `hosts` of
+`~/bin/fleet.json` `agent_bridge` when this host is its `rendezvous`; the operator of that host first allows it with `agent-bridge.py trust`. Nothing else goes
 through it: starting, ending or diagnosing a session there says `not reachable from HERE, only its panes are`.
 A send whose answer is lost says `❔ not known if sent` and gives your text back: look before you send it again.
 
@@ -303,9 +316,9 @@ marked 💤: one of them may have ended since, so nothing can be sent to them ye
 ### ACP agents, through Harness Remote
 
 The agents that a [Harness Remote](https://github.com/giuliastro/harness-remote) daemon runs are
-listed too (`🔌 acp`): by default those of https://harness.example.org, `--acp URL` for another
-daemon, `--acp ""` for none. Its password is read from the keyring (service
-`harness-remote-willow`, user `harness`), where `remote-agent login` puts it. `i` interrupts,
+listed too (`🔌 acp`): those of `acp.url` in the [configuration
+file](#configuration-file), `--acp URL` for another daemon, `--acp ""` for none. Its password is read from the
+keyring (for `https://harness.example.org`, service `harness-remote-harness`, user `harness`), where `remote-agent login` puts it. `i` interrupts,
 `y` and `n` answer permission prompts, `e` renames (not agentknit). The first message to one waits
 for the first census, about 30 s: until then another process may be running the session.
 
@@ -373,6 +386,7 @@ In `agentlanes`: `_connect.py` makes an `Agents` (`_agents.py`), the entry point
 `_tmux.py` maps sessions to tmux panes and types into them;
 `_unattached.py` finds the Claude sessions not on Remote Control, and runs the look at a pane;
 `_hosts.py` runs a command on a fleet host, `_ssh.py` picks the name ssh gets for it;
+`_config.py` reads the configuration file;
 `_bridge.py` asks agent-bridge for the panes and transcripts of a host without ssh access;
 `_accounts.py` finds the accounts Claude Code is logged in as, with credentials;
 `_quota.py` reads their quotas;

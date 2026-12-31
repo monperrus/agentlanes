@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 import httpx
 from ccremote import CredentialsSource
 
-from . import _acp, _restart, _tmux
+from . import _acp, _config, _restart, _tmux
 from ._accounts import Account
 from ._agents import Agents
 from ._base import Lane
@@ -17,8 +17,10 @@ from ._lanes import AgentknitLane, CodexLane
 from ._pane import PaneLane, Typer
 
 
-def lanes(run: Run, here: str, acp: str = _acp.URL) -> list[Lane]:
-    """The lanes besides the two to Claude Code. *acp*: the Harness Remote daemon; "" for none."""
+def lanes(run: Run, here: str, acp: str | None = None) -> list[Lane]:
+    """The lanes besides the two to Claude Code. *acp*: the Harness Remote daemon; "" for none, by
+    default the one of the configuration file."""
+    acp = _config.acp_url() if acp is None else acp
     return [CodexLane(run, here), AgentknitLane(run, here),
             *([_acp.AcpLane(acp, state=_restart.STATE.with_name("acp-left.json"))] if acp else [])]
 
