@@ -279,3 +279,23 @@ def test_security_level(facts: tuple[Any, ...], level: str, sandboxed: bool, sho
 def test_tokens() -> None:
     assert [_format.tokens(n) for n in (0, 999, 1000, 999_499, 999_500, 1_240_000)] == [
         "0", "999", "1k", "999k", "1M", "1.2M"]
+
+
+def test_a_session_nobody_wrote_to_waits_on_nothing() -> None:
+    raw: _model.Json = {"id": "cse_1", "status_bucket": "review_ready", "connection_status": "connected",
+           "external_metadata": {"context_usage": {"used_tokens": 0, "max_tokens": 1000000}}}
+    assert _model.session_row(raw).state == "🆕"
+    used = {**raw, "external_metadata": {"context_usage": {"used_tokens": 9}}}
+    assert _model.session_row(used).state == "⏳", "a session older than the `turn` field"
+    cleared = {**raw, "external_metadata": {**raw["external_metadata"], "turn": {"ended_at": 1}}}
+    assert _model.session_row(cleared).state == "⏳"
+    assert _model.session_row({**raw, "external_metadata": {}}).state == "⏳", "not known"
+    assert _model.session_row({**raw, "status_bucket": "blocked"}).state == "❓"
+
+
+def test_last_text_is_the_last_message_or_the_screen() -> None:
+    from agentlanes import Reading, View
+    said = (Entry("assistant", "first"), Entry("assistant", "last"), Entry("tool", "ls"))
+    assert Reading(said).last_text == "last"
+    assert Reading(view=View(True, screen="❯ ")).last_text == "❯ "
+    assert Reading().last_text == ""

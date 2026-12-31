@@ -30,6 +30,7 @@ BUCKETS: dict[str, str] = {
     "working": "⚙️",
     "in_progress": "⚙️",
     "completed": "✅",
+    "new": "🆕",  # ours, see `never_used`
 }
 UNKNOWN_BUCKET = "❔"  # a status_bucket not known here yet
 
@@ -119,6 +120,15 @@ def security_level(x: Json) -> str:
     return str(profile if kind == "nono" and profile else f"{kind} {profile}".rstrip())
 
 
+def never_used(d: Json) -> bool:
+    """Nobody wrote to the session yet: no turn, and an empty context. The API files it as
+    review_ready, but it waits on nothing. Harness Remote opens such sessions ahead of time."""
+    meta = d.get("external_metadata") or {}
+    return (d.get("status_bucket") in MAY_ASK and not meta.get("turn")
+            and not meta.get("post_turn_summary")
+            and (meta.get("context_usage") or {}).get("used_tokens") == 0)
+
+
 def session_row(d: Json) -> SessionRow:
     meta = d.get("external_metadata") or {}
     pts = meta.get("post_turn_summary") or {}
@@ -132,7 +142,7 @@ def session_row(d: Json) -> SessionRow:
         connected=d.get("connection_status") == "connected",
         archived=d.get("status") == "archived",
         worker_status=str(d.get("worker_status") or ""),
-        bucket=str(d.get("status_bucket") or ""),
+        bucket="new" if never_used(d) else str(d.get("status_bucket") or ""),
         summary=pts.get("needs_action") or pts.get("status_detail") or "",
         last_event_at=d.get("last_event_at") or d.get("updated_at") or "",
         context_pct=pct,

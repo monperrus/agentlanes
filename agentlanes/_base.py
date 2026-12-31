@@ -44,6 +44,14 @@ class Reading:
     cursor: int = -1  # how far the transcript was read; a lower one is an older reading
     tools: Mapping[str, str] = field(default_factory=dict)  # the lane's own: tool_use id → name
 
+    @property
+    def last_text(self) -> str:
+        """What the agent said last; its pane's screen when that is all there is. "" when it said
+        nothing yet."""
+        if self.view is not None:
+            return self.view.screen
+        return next((e.text for e in reversed(self.entries) if e.kind == "assistant"), "")
+
 
 @dataclass(frozen=True)
 class Sent:

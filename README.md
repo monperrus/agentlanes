@@ -67,7 +67,7 @@ only that file's account.
   The first column is one icon, with 🔒 below it when the session runs in a sandbox (see [Security level](#security-level)). A session connected to claude.ai (a Claude Code process
   runs it) shows its state: ❓ needs your attention (an open permission
   prompt or question, or a turn that ended asking you something), ❌ failed, ⏳ waiting on
-  something it started (CI, a wake, a job), ⚙️ running, ✅ done, ❔ a state this TUI does not know, 💤 a
+  something it started (CI, a wake, a job), ⚙️ running, ✅ done, 🆕 nobody wrote to it yet, ❔ a state this TUI does not know, 💤 a
   Codex or agentknit session remembered from the last start (see Other harnesses). The state comes from Claude
   Code's end-of-turn classifier, which files some turns that ask you something as waiting
   or done: a ⏳ or ✅ session whose last message asks a question with an id (`Q4.1`) shows
@@ -337,15 +337,18 @@ Two packages, and imports go one way only (`tests/test_layers.py` checks it):
 
 ```python
 import httpx
-from agentlanes import Fleet, connect, from_file
+from agentlanes import Fleet, connect, discover, from_file
 
 fleet = Fleet()
-agents = connect(httpx.Client(timeout=20), from_file(None), fleet=fleet, panes=fleet.census)
+agents = connect(httpx.Client(timeout=20), from_file(None), fleet=fleet, panes=fleet.census,
+                 accounts=lambda known: discover(fleet.hosts, fleet.run, fleet.here, known))
 agents.census()  # about 30 s
+agents.discover()  # every account; without it, only this host's default one
 agents.refresh()
 agents.refresh_activity()
 for r in agents.rows():
     print(r.state, r.harness, r.host, r.title)
+    print(agents.read(r.id).last_text)  # what it said last, or its pane's screen
 ```
 
 Every session is reached over a `Lane` (`_base.py`; what each serves is under [Lanes](#lanes)), and `Agents` knows no lane in particular:
