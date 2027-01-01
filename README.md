@@ -182,7 +182,8 @@ link of a session on another host names a file of that host.
 [`agentlanes/_ending.py`](agentlanes/_ending.py), the parser of end-of-turn questions, is also a
 Claude Code Stop hook. It refuses, once per turn, an ending that asks something the parser
 does not see (a question without an id), and tells the agent the form to use. It uses only the
-standard library, so a host needs only that file. `claude -p` and SDK runs are not checked. In
+standard library, so a host needs only that file. agent-fleet deploys a copy of it, `tools/question-check.py`, and
+its tests name this path: after a change or a move here, hand the same to agent-fleet. `claude -p` and SDK runs are not checked. In
 `~/.claude/settings.json`:
 
 ```json
