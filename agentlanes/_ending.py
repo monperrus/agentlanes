@@ -4,8 +4,9 @@ endings parsable.
 
 A question is a line with an id (`- Q4.1: merge?`). It counts anywhere after the last "Need
 from you", unless "None." follows that label: then only in a line where a "?" comes after the
-id (`None. Q4.1 is withdrawn` asks nothing). In a message without that label, it counts when the
-line starts with the id, has a "?" and is not under "Answers".
+id (`None. Q4.1 is withdrawn` asks nothing). An id said to be settled (`Q4.1 and Q4.2 are
+closed`, `Q4.1: None`) does not count, unless a "?" follows it in its line. In a message without
+that label, it counts when the line starts with the id, has a "?" and is not under "Answers".
 
 Run as a script, this file is a Claude Code Stop hook (JSON on stdin). It refuses, once per
 turn, an ending that asks something `asks` does not see. Both sides are this file, so an
@@ -26,6 +27,16 @@ QUESTION_ID = re.compile(r"\bQ\d+\.\d+\b")
 _LABEL = re.compile(r"\bneed(?:ed)? from you\b", re.IGNORECASE)
 _NONE = re.compile(r"\W*none\b\**\s*?(?:\.|$)", re.IGNORECASE | re.MULTILINE)
 _ID_ASKED = re.compile(r"\bQ\d+\.\d+\b.*\?")
+# Ids, and right after them that they are settled. Anything else counts as open: many requests
+# have no "?" (`Q4.1: please run this`), and a missed one costs more than a needless ❓
+_IDS = r"\bQ\d+\.\d+\b[`*]*(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)[`*]*Q\d+\.\d+\b[`*]*)*"
+_STATE = (r"(?:(?:now|both|all|already)\s+)*[`*]*(?:closed|withdrawn|answered|settled|resolved|moot"
+          r"|obsolete|superseded|replaced|dropped|no longer (?:needed|relevant|open))\b[`*]*")
+_SETTLED = re.compile(
+    _IDS + r"(?:\s*\([^()\n]*\))?(?:"
+    r"\s+(?:is|are|was|were|has been|have been)\s+" + _STATE +
+    r"|\s*[:(]?\s*" + _STATE + r"(?=\s*(?:[.,;:)]|$))"  # not `Q4.1: closed issues remain`
+    r"|\s*:\s*[`*]*none\b[`*]*\.?[`*]*[ \t]*$)(?!.*\?)", re.IGNORECASE | re.MULTILINE)
 _ID_LINE = re.compile(r"^\W*Q\d+\.\d+\b.*\?", re.MULTILINE)
 # The "Answers" section, up to the next label of the end-of-turn block
 _ANSWERS = re.compile(r"^\W*answers\b\W*?(?:$|:).*?(?=^\W*(?:outcome|decisions|mental model|need)\b|\Z)",
@@ -43,13 +54,18 @@ REASON = (
 )
 
 
+def names_open(text: str) -> bool:
+    """Whether *text* names a question id without saying that it is settled."""
+    return bool(QUESTION_ID.search(_SETTLED.sub("", text)))
+
+
 def asks(text: str) -> bool:
     """Whether *text*, the last message of a turn, asks a question with an id."""
     labels = list(_LABEL.finditer(text))
     if labels:
         end = labels[-1].end()
-        asked = _ID_ASKED if _NONE.match(text, end) else QUESTION_ID
-        return bool(asked.search(text, end))
+        return bool(_ID_ASKED.search(text, end)) if _NONE.match(text, end) \
+            else names_open(text[end:])
     return bool(_ID_LINE.search(_ANSWERS.sub("", text)))
 
 

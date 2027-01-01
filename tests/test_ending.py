@@ -26,6 +26,13 @@ HOOK = Path(__file__).parent.parent / "agentlanes" / "_ending.py"
     "- Need from you: None. Q3.1 is still open: may I use it?",
     "- Need from you: None new, Q3.1 is still open.",
     "- Need from you: None, except Q3.1.",
+    "- Need from you:\n  - Q7.1: Please run `make`.",
+    "- Need from you:\n  - Q7.1 (still open) The sign-in.",
+    "- Need from you:\n  - Q5.1 and Q5.2 are still open.",
+    "- Need from you:\n  - Q5.1 and Q5.2 are closed.\n  - Q6.1: pick one:",
+    "- Need from you:\n  - Q5.1 is answered, but may I deploy?",
+    "- Need from you:\n  - Q7.1: None blocking; the decision is whether to push.",
+    "- Need from you:\n  - Q7.1: Closed issues are listed there: pick one.",
 ])
 def test_asks(text: str) -> None:
     assert asks(text) and not unseen_question(text)
@@ -36,6 +43,14 @@ def test_asks(text: str) -> None:
     "- Need from you: None",
     "- Need from you: None. Q56.1 is withdrawn until a capture supports it.",
     "**Need from you:** **None.** Q56.1 is withdrawn.",
+    ("**Need from you**\n- Q1.1 and Q1.2 are closed; there is nothing for you to do.\n- Waiting for:\n"
+     "  - the deploy, eta 17:34 CET"),
+    "- Need from you:\n  - Q23.1: None.",
+    "- Need from you:\n  - Q251.1 (answered: a) starts after the move.",
+    "- Need from you:\n  - Q3.1: withdrawn.",
+    "- Need from you:\n  - None (Q6.1 is answered; a new session can resume).",
+    "- Need from you:\n  - Q5.1, Q5.2 and `Q5.3` are no longer needed.",
+    "- Need from you:\n  - Q88.1 (check the pane) is moot now.",
     "- Need from you: Waiting for CI, eta 10:10 CET.",
     "- Decisions:\n  - Q3.1: took A, why not B?\n\n- Need from you: None",
     "- Answers:\n  - Q3.1 (which host?): cedar",

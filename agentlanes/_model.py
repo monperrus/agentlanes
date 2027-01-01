@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from ._ending import QUESTION_ID, asks
+from ._ending import asks, names_open
 
 Json = dict[str, Any]
 
@@ -42,9 +42,9 @@ MAY_ASK = ("review_ready", "completed")
 
 
 def asks_you(last_text: str, *summary: str | None) -> bool:
-    """A question in the session's last message (`_ending.asks`), or a question id anywhere
-    in its *summary* lines."""
-    return asks(last_text) or any(QUESTION_ID.search(t or "") for t in summary)
+    """A question in the session's last message (`_ending.asks`), or an open question id
+    anywhere in its *summary* lines."""
+    return asks(last_text) or any(names_open(t or "") for t in summary)
 
 
 def last_assistant_text(events: list[Json]) -> str:
