@@ -185,6 +185,14 @@ def test_exit_over_the_bridge_says_it_was_not_confirmed(monkeypatch: pytest.Monk
     assert type_into(Pane("h", "%1"), "/cost") == EXIT_CONFIRM
 
 
+def test_exit_that_the_bridge_confirmed_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_bridge, "bridged", lambda host, here: True)
+    monkeypatch.setattr(_bridge, "request",
+                        lambda host, op: {"closed": EXIT_CONFIRM, "confirmed": True})
+    screen = type_into(Pane("h", "%1"), "/exit")
+    assert "it exits" in leaving("/exit", screen)
+
+
 def test_what_became_of_a_session_told_to_exit() -> None:
     assert "it exits" in leaving("/exit", f"x\n{EXIT_CONFIRM}")
     assert "not exited" in leaving("/quit", "Keep worktree?")

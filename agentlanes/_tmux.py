@@ -173,10 +173,12 @@ def type_into(pane: Pane, text: str) -> str:
     Raises OSError / CalledProcessError / TimeoutExpired when the text did not get there,
     _bridge.NoAnswer when it is not known."""
     if _bridge.bridged(pane.host, socket.gethostname()):
-        closed = str(_bridge.request(pane.host, bridge_op(pane, "type", text=text)).get("closed") or "")
-        if text.strip() in LEAVE and confirms_exit(closed):  # the bridge closes all with Escape
-            raise OSError("it has background work and asked whether to stop it, which the bridge "
-                          "cannot confirm: exit it in its terminal")
+        said = _bridge.request(pane.host, bridge_op(pane, "type", text=text))
+        closed = str(said.get("closed") or "")
+        # A bridge without `confirmed` closes every dialog with Escape
+        if text.strip() in LEAVE and confirms_exit(closed) and said.get("confirmed") is not True:
+            raise OSError("it has background work and asked whether to stop it, which its bridge "
+                          "did not confirm: exit it in its terminal")
         return closed
     r = subprocess.run(type_argv(pane, text, socket.gethostname()), stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, check=True, timeout=120)
