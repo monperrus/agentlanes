@@ -5,7 +5,9 @@ agent; a Remote Control agent's card lists both `claude-remote-control://session
 and `tmux://<host>/<target>?pane=%N&socket=<path>`. That pair maps a `cse_<id>` session
 to its pane. The text is typed as keystrokes, then Enter, over ssh unless the pane is on
 this host: Claude Code takes it as typed in its terminal, not as a paste. A slash
-command's dialog (`/cost`) is then read off the screen and closed with Escape.
+command's dialog (`/cost`) is then read off the screen and closed with Escape, except the one
+where `/exit` asks whether to stop background work: Escape there means to stay, so Enter
+confirms it.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import _bridge, _ssh
+from ._model import LEAVE
 
 AGENTS = [str(Path.home() / "bin" / "agents.py"), "list", "--scope", "operator", "--json"]
 RC_SCHEME = "claude-remote-control://session_"
@@ -30,6 +33,9 @@ DIALOG_WAIT = 2.0  # seconds after a slash command before reading the pane for a
 # The footer of a dialog a slash command opens (`/cost`: "esc to close", `/model`: "esc to
 # cancel", `/config`: "esc to go back"); a running turn says "esc to interrupt" instead.
 DIALOG_FOOTER = r"esc to (close|cancel|go back|exit)"
+# The option marked when `/exit` finds background work (shells, agents) running
+EXIT_CONFIRM = "❯ 1. Exit and stop tasks"
+EXIT_LINES = 5  # last lines to find it in: the transcript above may quote it
 
 
 @dataclass(frozen=True)
@@ -133,22 +139,33 @@ def type_argv(pane: Pane, text: str, here: str) -> list[str]:
     keys += [["sleep", "0.3"], [*t, "send-keys", "-t", pane.pane, "Enter"]]
     script = " && ".join(shlex.join(c) for c in keys)
     if text.startswith("/"):
-        script += " && " + _close_dialog(t, pane.pane)
+        script += " && " + _close_dialog(t, pane.pane, text.strip() in LEAVE)
     if pane.host == here:
         return ["sh", "-c", script]
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", _ssh.target(pane.host), script]
 
 
-def _close_dialog(t: list[str], pane: str) -> str:
+def _close_dialog(t: list[str], pane: str, leaving: bool) -> str:
     """Shell that, if the pane now shows a dialog (its last line is a DIALOG_FOOTER),
     prints the screen and closes the dialog with Escape: left open, it would take the
-    next message's keys. Never Escape otherwise: on a running turn it interrupts."""
+    next message's keys. Never Escape otherwise: on a running turn it interrupts.
+    *leaving*: the command was to exit, so Enter if the dialog is EXIT_CONFIRM's."""
     cap = shlex.join([*t, "capture-pane", "-p", "-t", pane])
     esc = shlex.join([*t, "send-keys", "-t", pane, "Escape"])
+    if leaving:
+        enter = shlex.join([*t, "send-keys", "-t", pane, "Enter"])
+        esc = (f"if printf '%s\\n' \"$s\" | grep -v '^[[:space:]]*$' | tail -n {EXIT_LINES} | "
+               f"grep -qF {shlex.quote(EXIT_CONFIRM)}; then {enter}; else {esc}; fi")
     return (f"sleep {DIALOG_WAIT} && s=$({cap}) && "
             "if printf '%s\\n' \"$s\" | grep -v '^[[:space:]]*$' | tail -n 1 | "
             f"grep -qiE {shlex.quote(DIALOG_FOOTER)}; "
             f"then {esc} && printf '%s\\n' \"$s\"; fi")
+
+
+def confirms_exit(screen: str) -> bool:
+    """Whether *screen* ends with the dialog where `/exit` asks to stop background work."""
+    lines = [ln for ln in screen.splitlines() if ln.strip()]
+    return any(EXIT_CONFIRM in ln for ln in lines[-EXIT_LINES:])
 
 
 def type_into(pane: Pane, text: str) -> str:
@@ -156,7 +173,11 @@ def type_into(pane: Pane, text: str) -> str:
     Raises OSError / CalledProcessError / TimeoutExpired when the text did not get there,
     _bridge.NoAnswer when it is not known."""
     if _bridge.bridged(pane.host, socket.gethostname()):
-        return str(_bridge.request(pane.host, bridge_op(pane, "type", text=text)).get("closed") or "")
+        closed = str(_bridge.request(pane.host, bridge_op(pane, "type", text=text)).get("closed") or "")
+        if text.strip() in LEAVE and confirms_exit(closed):  # the bridge closes all with Escape
+            raise OSError("it has background work and asked whether to stop it, which the bridge "
+                          "cannot confirm: exit it in its terminal")
+        return closed
     r = subprocess.run(type_argv(pane, text, socket.gethostname()), stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, check=True, timeout=120)
     return r.stdout

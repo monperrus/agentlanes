@@ -12,7 +12,7 @@ from datetime import datetime
 from . import _bridge, _restart, _tmux, _unattached
 from ._base import Lane, NotSent, Reading, Refused, Sent
 from ._hosts import why
-from ._model import Json, SessionRow
+from ._model import LEAVE, Json, SessionRow
 
 ATTACH_WAIT = 20  # seconds /rc has to connect a session; it takes about 2
 LOOK_EVERY = 60  # seconds between looks at a pane nobody reads
@@ -29,6 +29,16 @@ def type_into_pane(typer: Typer, pane: _tmux.Pane, text: str, reading: Reading |
     except (OSError, subprocess.SubprocessError) as err:
         raise NotSent(f"tmux {pane}: {why(err)}", reading=reading) from err
     return dialog if isinstance(dialog, str) else ""
+
+
+def leaving(text: str, dialog: str) -> str:
+    """For the user: what became of the session when the command *text*, one to exit, opened
+    *dialog*. "" for any other command, or without a dialog."""
+    if text.strip() not in LEAVE or not dialog.strip():
+        return ""
+    if _tmux.confirms_exit(dialog):
+        return "👋 it exits, and its background work stops"
+    return "⚠️ not exited: it asked something first, closed unanswered. Exit it in its terminal"
 
 
 class PaneLane(Lane):
@@ -105,8 +115,8 @@ class PaneLane(Lane):
         if view.dialog or not view.alive:
             raise NotSent("its pane asks something now" if view.alive else "it ended",
                           reading=reading)
-        type_into_pane(self.typer, self.found[sid].pane, text, reading)
-        return Sent(echoed=False, reading=reading)
+        dialog = type_into_pane(self.typer, self.found[sid].pane, text, reading)
+        return Sent(echoed=False, dialog=dialog, reading=reading, note=leaving(text, dialog))
 
     def press(self, sid: str, key: str) -> Reading:
         seen = self.views.get(sid)

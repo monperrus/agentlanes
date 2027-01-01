@@ -24,9 +24,9 @@ import httpx
 import keyring
 from keyring.errors import KeyringError
 
-from ._base import LEAVE, Lane, NotSent, Reading, Refused, Sent
+from ._base import Lane, NotSent, Reading, Refused, Sent
 from ._lanes import CODEX_QUEUE_SCHEME, CONTROL_SCHEME, status_of
-from ._model import Entry, Json, Permission, SessionRow, _call, _clip
+from ._model import LEAVE, Entry, Json, Permission, SessionRow, _call, _clip
 from ._tmux import RC_SCHEME, Pane
 
 USER = "harness"

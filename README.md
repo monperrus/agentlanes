@@ -235,7 +235,9 @@ sent. A command that opens a dialog in the terminal (`/cost`, `/model`, `/config
 it closed with Esc 2 s later, so your next message does not land in it; what the dialog
 showed pops up in the TUI for 30 s. Esc goes only when the pane's last line is a dialog's
 footer (`esc to close`, `cancel`, `go back`, `exit`), never on a running turn's
-`esc to interrupt`. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
+`esc to interrupt`. `/exit` (or `/quit`) in a session with background work (a shell, an agent) asks whether
+to stop it, and Esc there means to stay: the TUI answers "Exit and stop tasks" and shows what stopped. At any other
+question (keep the worktree?) it presses Esc and says that the session did not exit. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
 model as plain text.
 
 Interrupts and permission answers of a session on Remote Control always go over the API, with

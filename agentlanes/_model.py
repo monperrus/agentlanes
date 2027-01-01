@@ -16,6 +16,7 @@ from ._ending import QUESTION_ID, asks
 
 Json = dict[str, Any]
 
+LEAVE = ("/exit", "/quit")  # for a lane to act on where the agent would take them as a prompt
 NO_SANDBOX = "no-sandbox"  # the security level of a session that nothing confines
 UNCONFIRMED = "💤"  # a remembered session the running census has not found yet
 NEEDS_YOU = "❓"  # it needs your attention: an open prompt, or a turn that ended asking you

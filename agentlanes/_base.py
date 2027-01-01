@@ -23,7 +23,6 @@ from ._restart import Origin
 from ._tmux import Pane
 from ._unattached import View
 
-LEAVE = ("/exit", "/quit")  # for a lane to act on where the agent would take them as a prompt
 API_FAILURES = (ApiError, httpx.HTTPError)
 FAILURES = (*API_FAILURES, OSError, ValueError, LookupError, subprocess.SubprocessError)
 

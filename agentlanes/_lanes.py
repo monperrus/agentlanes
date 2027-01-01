@@ -21,9 +21,9 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from . import _bridge
-from ._base import LEAVE, Lane, NotSent, Reading, Sent
+from ._base import Lane, NotSent, Reading, Sent
 from ._hosts import Run, on_host
-from ._model import Entry, SessionRow, _clip, asks_you, security_level, tool_summary
+from ._model import LEAVE, Entry, SessionRow, _clip, asks_you, security_level, tool_summary
 from ._tmux import Pane, pane_of
 
 Json = dict[str, Any]

@@ -27,7 +27,7 @@ from ._model import (
     seq,
     track_permission,
 )
-from ._pane import Typer, type_into_pane
+from ._pane import Typer, leaving, type_into_pane
 
 # Finding an idle session's last message: the first page, the next ones, and how many. The
 # later pages are large because hundreds of `init` events may follow the message.
@@ -244,7 +244,8 @@ class ClaudeLane(Lane):
             if (pane := self.panes.get(sid)) is None:
                 raise NotSent("no tmux pane known for this session")
             dialog = type_into_pane(self.typer, pane, text)
-            return Sent(echoed=not command, dialog=dialog)  # /cost, say, never shows as sent
+            return Sent(echoed=not command, dialog=dialog,  # /cost, say, never shows as sent
+                        note=leaving(text, dialog))
         if command:  # the API hands it to the model as plain text
             raise NotSent("a slash command runs only when typed into its pane (--send-via tmux)")
         _api.send_user_message(self.http, self._creds(sid), sid, text, client_platform=self.platform)

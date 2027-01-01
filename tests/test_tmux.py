@@ -7,7 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from agentlanes._tmux import CHUNK, Pane, census, pane_of, panes_from_cards, type_argv
+from agentlanes import _bridge
+from agentlanes._pane import leaving
+from agentlanes._tmux import (
+    CHUNK,
+    EXIT_CONFIRM,
+    Pane,
+    census,
+    pane_of,
+    panes_from_cards,
+    type_argv,
+    type_into,
+)
 
 
 def card(*urls: str) -> dict[str, object]:
@@ -110,15 +121,15 @@ def test_census_that_failed_raises() -> None:
         census(cmd)
 
 
-def _after_slash(tmp_path: object, footer: str) -> tuple[str, bytes]:
-    """Type `/x` into a private pane whose screen ends with *footer*: what type_argv
+def _after_slash(tmp_path: object, footer: str, command: str = "/x") -> tuple[str, bytes]:
+    """Type *command* into a private pane whose screen ends with *footer*: what type_argv
     printed, and every byte the pane received."""
     import time
     out = f"{tmp_path}/got"
     t, pane = _private_tmux(tmp_path, f"stty raw -echo; printf 'dialog body\\r\\n{footer}'; "
                                       f"exec cat > {out}")
     try:
-        r = subprocess.run(type_argv(Pane("here", pane, f"{tmp_path}/s"), "/x", "here"),
+        r = subprocess.run(type_argv(Pane("here", pane, f"{tmp_path}/s"), command, "here"),
                            capture_output=True, text=True, check=True)
         time.sleep(0.3)  # the pane's `cat` writes what it got
         return r.stdout, Path(out).read_bytes()
@@ -141,3 +152,41 @@ def test_running_turn_is_never_escaped(tmp_path: object) -> None:
 def test_only_slash_commands_look_for_a_dialog() -> None:
     assert "capture-pane" not in type_argv(Pane("h", "%1"), "hi /cost", "h")[2]
     assert "capture-pane" in type_argv(Pane("h", "%1"), "/cost", "h")[2]
+
+
+EXIT_DIALOG = ("The following will stop when you exit:\\r\\n  shell · sleep 300\\r\\n\\r\\n"
+               "  ❯ 1. Exit and stop tasks\\r\\n    2. Move to background and exit\\r\\n"
+               "    3. Stay\\r\\n\\r\\n  enter to confirm · esc to cancel")
+
+
+@pytest.mark.parametrize("command", ["/exit", "/quit"])
+def test_exit_with_background_work_is_confirmed(tmp_path: object, command: str) -> None:
+    printed, got = _after_slash(tmp_path, EXIT_DIALOG, command)
+    assert "sleep 300" in printed
+    assert got == command.encode() + b"\r\r"
+
+
+def test_only_exit_confirms_that_dialog(tmp_path: object) -> None:
+    assert _after_slash(tmp_path, EXIT_DIALOG)[1] == b"/x\r\x1b"
+
+
+def test_exit_never_answers_another_dialog(tmp_path: object) -> None:
+    """Even when the transcript above it quotes the option."""
+    worktree = (EXIT_DIALOG + "\\r\\nExiting worktree session\\r\\n  ❯ 1. Keep worktree\\r\\n"
+                "    2. Remove worktree\\r\\n  a\\r\\n  b\\r\\n  enter to confirm · esc to cancel")
+    assert _after_slash(tmp_path, worktree, "/exit")[1] == b"/exit\r\x1b"
+
+
+def test_exit_over_the_bridge_says_it_was_not_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_bridge, "bridged", lambda host, here: True)
+    monkeypatch.setattr(_bridge, "request", lambda host, op: {"closed": EXIT_CONFIRM})
+    with pytest.raises(OSError, match="exit it in its terminal"):
+        type_into(Pane("h", "%1"), "/exit")
+    assert type_into(Pane("h", "%1"), "/cost") == EXIT_CONFIRM
+
+
+def test_what_became_of_a_session_told_to_exit() -> None:
+    assert "it exits" in leaving("/exit", f"x\n{EXIT_CONFIRM}")
+    assert "not exited" in leaving("/quit", "Keep worktree?")
+    assert "not exited" in leaving("/exit", EXIT_CONFIRM + "\nKeep worktree?" * 5)
+    assert leaving("/exit", "") == leaving("/cost", "Cost") == ""
