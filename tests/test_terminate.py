@@ -7,11 +7,17 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from ccremote import Credentials
+from ccremote.testing import OAUTH, TRUSTED, FakeServer
 
+from agentlanes._base import NotSent
+from agentlanes._claude import ClaudeLane
 from agentlanes._restart import Fleet, Origin
 from agentlanes._terminate import TERMINATE, NotTerminated, terminate
+from agentlanes._tmux import Pane
 
 CSE, LOCAL = "cse_01Example00000000000000A", "f11e0000-0000-0000-0000-000000000000"
 Proc = subprocess.Popen[str]
@@ -136,3 +142,54 @@ def test_a_process_not_known_to_be_gone_is_an_error(
         tmp_path: Path, answer: str | Exception, known: bool, connected: bool, why: str) -> None:
     with pytest.raises(NotTerminated, match=why):
         terminate(Host(tmp_path, answer, known), CSE, connected)
+
+
+def lane(server: FakeServer, fleet: Fleet | None, **more: Any) -> ClaudeLane:
+    found = ClaudeLane(server.client(), lambda: Credentials(OAUTH, TRUSTED), fleet=fleet, **more)
+    found.refresh()
+    return found
+
+
+def no_typing(pane: Pane, text: str) -> None:
+    raise AssertionError("typed")
+
+
+@pytest.mark.parametrize("types", [True, False])
+def test_exit_without_a_pane_ends_the_process(tmp_path: Path, types: bool) -> None:
+    server = FakeServer()
+    sid = server.add_session("sprout", connection_status="connected")
+    it = lane(server, Host(tmp_path, '{"ended": [42], "left": []}', known=False),
+              types=types, typer=no_typing)
+    sent = it.send(sid, "/exit")
+    assert sent.left and sent.note == "ended pid 42 on willow"
+    assert it.rows() == []
+    it.refresh()
+    assert [r.id for r in it.rows(archived=True)] == [sid]
+
+
+def test_exit_without_a_pane_says_when_the_process_was_not_ended(tmp_path: Path) -> None:
+    server = FakeServer()
+    sid = server.add_session("sprout", connection_status="connected")
+    it = lane(server, Host(tmp_path, NONE), types=True, typer=no_typing)
+    with pytest.raises(NotSent, match="not ended"):
+        it.send(sid, "/exit")
+    assert [r.id for r in it.rows()] == [sid]
+
+
+def test_exit_is_typed_where_there_is_a_pane(tmp_path: Path) -> None:
+    server = FakeServer()
+    sid = server.add_session("cedar", connection_status="connected")
+    typed: list[str] = []
+    it = lane(server, Host(tmp_path, OSError("asked")), types=True,
+              typer=lambda pane, text: typed.append(text))
+    it.panes = {sid: Pane("willow", "%1")}
+    assert not it.send(sid, "/exit").left
+    assert typed == ["/exit"]
+
+
+def test_another_command_without_a_pane_ends_nothing(tmp_path: Path) -> None:
+    server = FakeServer()
+    sid = server.add_session("sprout", connection_status="connected")
+    it = lane(server, Host(tmp_path, AssertionError("asked")), types=True, typer=no_typing)
+    with pytest.raises(NotSent, match="no tmux pane"):
+        it.send(sid, "/cost")

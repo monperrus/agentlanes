@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 
 import httpx
@@ -14,6 +15,7 @@ from . import _diagnose, _quota, _restart, _terminate, _tmux
 from ._accounts import Account
 from ._base import API_FAILURES, FAILURES, Lane, NotSent, NotStarted, Reading, Sent, explain
 from ._model import (
+    LEAVE,
     MAY_ASK,
     Entry,
     Json,
@@ -240,6 +242,9 @@ class ClaudeLane(Lane):
 
     def send(self, sid: str, text: str) -> Sent:
         command = text.startswith("/")
+        if text.strip() in LEAVE and self.fleet is not None and not (
+                self.types and sid in self.panes):
+            return self._leave(self.fleet, sid)
         if self.types:
             if (pane := self.panes.get(sid)) is None:
                 raise NotSent("no tmux pane known for this session")
@@ -250,6 +255,18 @@ class ClaudeLane(Lane):
             raise NotSent("a slash command runs only when typed into its pane (--send-via tmux)")
         _api.send_user_message(self.http, self._creds(sid), sid, text, client_platform=self.platform)
         return Sent()
+
+    def _leave(self, fleet: _restart.Fleet, sid: str) -> Sent:
+        """End a session that has no pane to type `/exit` in: its process, on its host."""
+        connected = any(r.id == sid and r.connected for r in self.live)
+        try:
+            how = _terminate.terminate(fleet, sid, connected)
+        except _terminate.NotTerminated as err:
+            raise NotSent(f"it has no tmux pane, and its process was not ended: {err}") from err
+        with suppress(*API_FAILURES):  # else archived later, as any disconnected session
+            _api.archive_session(self.http, self._creds(sid), sid)
+        self.live = [r for r in self.live if r.id != sid]
+        return Sent(echoed=False, left=True, note=how)
 
     def interrupt(self, sid: str) -> None:
         _api.send_control_request(self.http, self._creds(sid), sid, {"subtype": "interrupt"},

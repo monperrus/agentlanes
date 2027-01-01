@@ -237,7 +237,8 @@ showed pops up in the TUI for 30 s. Esc goes only when the pane's last line is a
 footer (`esc to close`, `cancel`, `go back`, `exit`), never on a running turn's
 `esc to interrupt`. `/exit` (or `/quit`) in a session with background work (a shell, an agent) asks whether
 to stop it, and Esc there means to stay: the TUI answers "Exit and stop tasks" and shows what stopped. At any other
-question (keep the worktree?) it presses Esc and says that the session did not exit. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
+question (keep the worktree?) it presses Esc and says that the session did not exit. A session without a tmux pane
+(started by Harness Remote, say), or any with `--send-via api`, has its process ended on its host instead, as `x` does. `--send-via api` refuses slash commands: on that lane Claude Code hands them to the
 model as plain text.
 
 Interrupts and permission answers of a session on Remote Control always go over the API, with
