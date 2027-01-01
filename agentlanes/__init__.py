@@ -29,6 +29,7 @@ from ._connect import connect, lanes
 from ._diagnose import Diagnosis
 from ._lanes import AgentknitLane, CodexLane, FileLane
 from ._model import (
+    Cache,
     Entry,
     Json,
     Permission,
@@ -46,7 +47,7 @@ from ._unattached import View
 
 __all__ = [
     "API_FAILURES", "FAILURES", "HUMAN_PLATFORMS", "Account", "AcpLane",
-    "AgentknitLane", "Agents",
+    "AgentknitLane", "Agents", "Cache",
     "ClaudeLane", "CodexLane", "CredentialsSource", "Diagnosis", "Entry", "FileLane", "Fleet",
     "Json", "Lane", "NoCensus", "NotSent", "NotStarted", "NotTerminated", "Origin", "Pane", "PaneLane",
     "Permission", "Quota", "Reading", "Refused", "Sent", "SessionRow", "View", "Window", "acp_url", "allow",

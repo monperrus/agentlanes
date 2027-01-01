@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx
 from ccremote import Credentials, CredentialsSource, _api, web_url
@@ -17,11 +17,14 @@ from ._base import API_FAILURES, FAILURES, Lane, NotSent, NotStarted, Reading, S
 from ._model import (
     LEAVE,
     MAY_ASK,
+    NO_CACHE,
+    Cache,
     Entry,
     Json,
     Permission,
     SessionRow,
     asks_you,
+    cache_after,
     last_assistant_text,
     render_event,
     security_level,
@@ -42,11 +45,12 @@ NEWS = 50  # newest events read once a session is open
 
 @dataclass(frozen=True)
 class Asked:
-    """What an idle session's last message was found to ask."""
+    """What an idle session's last message was found to ask, and what is left of its cache."""
 
     at: str  # the session's last_event_at when it was read
     seq: int  # newest event read
     asking: bool
+    cache: Cache = NO_CACHE
 
 
 class ClaudeLane(Lane):
@@ -77,7 +81,7 @@ class ClaudeLane(Lane):
         self.security: dict[str, str] = {}  # session → its security level, as the last census saw it
         self.live: list[SessionRow] = []
         self.archived: list[SessionRow] = []
-        self.asks: dict[str, Asked] = {}  # session in a MAY_ASK bucket → its last message
+        self.asks: dict[str, Asked] = {}  # idle session → its last message
         self.starting: set[str] = set()  # sessions whose start is under way
 
     # --- accounts --------------------------------------------------------------
@@ -150,7 +154,8 @@ class ClaudeLane(Lane):
                             "x_security": self.security.get(d["id"], "")})
         if ok:
             self.account_of = owners
-            self.live = select_sessions(raw, asking=self._asking(raw))
+            asking = self._asking(raw)
+            self.live = [self._with_cache(r) for r in select_sessions(raw, asking=asking)]
             self.archived = select_sessions(raw, show_archived=True)
         return errors
 
@@ -163,12 +168,20 @@ class ClaudeLane(Lane):
 
     def _asking(self, raw: list[Json]) -> set[str]:
         """Ids of the sessions in a `MAY_ASK` bucket that ask you something (`asks_you`).
-        Reads a session's events only when it has new ones since the previous time."""
-        idle = [d for d in raw if d.get("status_bucket") in MAY_ASK
+        Reads the events of every idle session, for its cache too, but only when it has new ones
+        since the previous time."""
+        idle = [d for d in raw
+                if (d.get("status_bucket") in MAY_ASK or d.get("worker_status") != "running")
                 and d.get("status") != "archived" and d.get("connection_status") == "connected"]
         with ThreadPoolExecutor(max_workers=8) as pool:
             return {d["id"] for d, asking in zip(idle, pool.map(self._asks, idle), strict=True)
                     if asking}
+
+    def _with_cache(self, r: SessionRow) -> SessionRow:
+        known = self.asks.get(r.id)
+        if known is None or r.worker_status == "running" or known.at != r.last_event_at:
+            return r
+        return replace(r, cache=known.cache)
 
     def _asks(self, d: Json) -> bool:
         sid, at = d["id"], d.get("last_event_at") or ""
@@ -178,6 +191,8 @@ class ClaudeLane(Lane):
                 known = self.asks[sid] = self._read_asked(sid, at, known)
             except API_FAILURES:
                 return False  # retried next time
+        if d.get("status_bucket") not in MAY_ASK:
+            return False
         if d["status_bucket"] != "review_ready":  # done: an id there may be a settled question
             return known.asking
         pts = (d.get("external_metadata") or {}).get("post_turn_summary") or {}
@@ -188,16 +203,18 @@ class ClaudeLane(Lane):
         already covers. An idle session that reconnects adds an `init` event each time, so
         hundreds of them can follow the message."""
         newest, cursor, limit = known.seq, None, ASK_EVENTS
+        new: list[Json] = []
         for _ in range(ASK_PAGES):
             page, cursor = _api.events_page(self.http, self._creds(sid), sid, limit, "desc",
                                             cursor)
             newest = max([newest, *map(seq, page)])
-            if text := last_assistant_text([e for e in page if seq(e) > known.seq]):
-                return Asked(at, newest, asks_you(text))
+            new += [e for e in page if seq(e) > known.seq]
+            if text := last_assistant_text(new):
+                return Asked(at, newest, asks_you(text), cache_after(new, known.cache))
             if cursor is None or any(seq(e) <= known.seq for e in page):
                 break
             limit = ASK_EVENTS_MORE
-        return Asked(at, newest, known.asking)
+        return Asked(at, newest, known.asking, cache_after(new, known.cache))
 
     # --- reading ---------------------------------------------------------------
 

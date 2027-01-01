@@ -724,6 +724,32 @@ async def test_done_session_asking_a_question_behind_many_init_events_shows_as_b
         await until(pilot, lambda: [r.state for r in app.rows] == ["✅", "✅"])
 
 
+async def test_idle_sessions_show_whether_their_context_is_still_cached() -> None:
+    server = FakeServer()
+    usage = {"cache_read_input_tokens": 9, "cache_creation": {"ephemeral_1h_input_tokens": 1}}
+    def add(title: str, **extra: Any) -> str:
+        sid = server.add_session(title, last_event_at="2026-10-01T00:00:00Z", external_metadata={
+            "context_usage": {"used_tokens": 238405, "max_tokens": 400000}}, **extra)
+        server.worker_send(sid, {"type": "assistant", "message": {
+            "usage": usage, "content": [{"type": "text", "text": "Done."}]}})  # months ago
+        return sid
+    cold = add("cold", status_bucket="blocked", worker_status="idle")
+    handed = add("handed", status_bucket="completed", worker_status="idle")
+    runs = add("runs", status_bucket="working", worker_status="running")
+    server.worker_send(handed, {"type": "system", "subtype": "compact_boundary",
+                                "compact_metadata": {"post_tokens": 20052}})
+    app = make(server)
+    async with app.run_test(size=(140, 40)) as pilot:
+        table = app.query_one("#sessions", DataTable)
+        await until(pilot, lambda: table.row_count == 3)
+        idle = {sid: str(table.get_row(sid)[2]).split("\n")[0] for sid in (cold, handed, runs)}
+        assert idle[cold].endswith("d🧊") and idle[handed].endswith("d📝")
+        assert idle[runs].endswith("d"), "a turn runs: it keeps its cache warm"
+        table.move_cursor(row=[r.id for r in app.rows].index(cold))
+        await until(pilot, lambda: "🧊 not cached, rewrites 238k" in str(
+            app.query_one("#meter", Static).render()))
+
+
 async def test_opening_a_session_reads_past_pages_of_init_events() -> None:
     server = FakeServer()
     sid = server.add_session("reconnects")

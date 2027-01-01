@@ -54,7 +54,7 @@ from agentlanes import (
 )
 
 from . import _quota, _unwrap
-from ._format import age, footer
+from ._format import age, cache_icon, footer
 from ._links import LinkedMarkdown
 
 DIALOG_LINES = 25  # last lines of a closed slash-command dialog shown
@@ -525,7 +525,7 @@ class RemoteSessions(App[None]):
         what = " · ".join(x for x in (r.harness, r.where) if x)
         return (self._mark(r) + ("\n🔒" if r.sandboxed else ""),
                 Text.assemble(r.title[:40].replace("\n", " "), "\n", (what[:40], "dim")),
-                Text.assemble(age(r.last_event_at), "\n", (age(r.created_at), "dim")))
+                Text.assemble(age(r.last_event_at), cache_icon(r.cache), "\n", (age(r.created_at), "dim")))
 
     def _mark(self, r: SessionRow) -> str:
         return "📦" if r.archived else "⚪" if r.stopped else r.state

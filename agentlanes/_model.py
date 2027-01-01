@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ._ending import asks, names_open
@@ -61,6 +61,42 @@ def last_assistant_text(events: list[Json]) -> str:
 
 
 @dataclass(frozen=True)
+class Cache:
+    """What the next message to an idle Claude session finds of its context."""
+
+    until: str = ""  # ISO time its prompt cache expires, if nothing reads it again; "" unknown
+    # Tokens of the summary that has replaced the context since the last reply (0: size unknown).
+    # Claude Code writes one by itself shortly before the cache of a large context expires.
+    handoff: int | None = None
+
+
+NO_CACHE = Cache()  # nothing known
+
+
+def cache_after(events: Iterable[Json], known: Cache) -> Cache:
+    """*known*, brought up to date with newer *events* (any order): a reply of the main agent
+    renews the cache, for the lifetime that its usage names; a compaction is a handoff, until the
+    next reply."""
+    for ev in sorted(events, key=seq):
+        p = ev.get("payload") or {}
+        if p.get("type") == "system" and p.get("subtype") == "compact_boundary":
+            meta = p.get("compact_metadata") or {}
+            known = replace(known, handoff=int(meta.get("post_tokens") or 0))
+        elif p.get("type") == "assistant" and not p.get("parent_tool_use_id"):
+            usage = (p.get("message") or {}).get("usage") or {}
+            written = usage.get("cache_creation") or {}
+            if not (usage.get("cache_read_input_tokens")
+                    or usage.get("cache_creation_input_tokens")):
+                continue  # written by Claude Code itself, or a model that reports no cache
+            short = (written.get("ephemeral_5m_input_tokens")
+                     and not written.get("ephemeral_1h_input_tokens"))
+            at = _instant(ev.get("created_at") or "")
+            life = timedelta(minutes=5) if short else timedelta(hours=1)
+            known = Cache("" if at.year == 1 else (at + life).isoformat())
+    return known
+
+
+@dataclass(frozen=True)
 class SessionRow:
     id: str
     title: str
@@ -81,6 +117,7 @@ class SessionRow:
     context_used: int = 0  # tokens
     context_max: int = 0  # tokens; 0 when unknown
     security: str = ""  # security level (`security_level`), NO_SANDBOX included; "" when unknown
+    cache: Cache = NO_CACHE  # empty while a turn runs, and when unknown
 
     @property
     def sandboxed(self) -> bool:

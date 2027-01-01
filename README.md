@@ -134,9 +134,24 @@ hosts = ["laptop"]  # hosts that accept no ssh from this one: reached through ag
   While the box has the focus, nothing that comes in moves it or takes it away: it keeps its
   place, its width and its session, even one that is gone meanwhile (its row leaves the list
   once you leave the box), and notifications show over the list.
-- Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔌 claude remote control · 🔒 secure` =
-  the host it runs or last ran on, model, context size, the lane it is reached over
+- Under the message box, always: `💻 willow · 🧠 opus-5-6 · ctx 89k/1M (9%) · 🔥 cached 42m · 🔌 claude remote control · 🔒 secure` =
+  the host it runs or last ran on, model, context size, whether that context is [still cached](#prompt-cache-of-an-idle-session), the lane it is reached over
   (see [Lanes](#lanes)) and its [security level](#security-level). What is not known is left out, as the model of a Codex or ACP session.
+
+### Prompt cache of an idle session
+
+A message to a session whose prompt cache has expired writes its whole context to the cache again. For
+an idle Claude Code session on Remote Control, the line under the message box says what yours will find:
+
+- `🔥 cached 42m`: still cached, for 42 more minutes.
+- `🧊 not cached, rewrites 238k`: expired. Consider a new session, unless you need that context.
+- `📝 handed off, 20k summary`: Claude Code has replaced the context with a summary, so your message
+  is cheap. What is written is the summary and the system prompt, about 45k in all.
+
+🧊 and 📝 are also in the list, after the idle time. Claude Code hands off by itself about 55 min after the
+last reply, before the 1 h cache expires, but only a context of 200k tokens or more (seen with 2.1.358; its setting is
+`idleCompaction`), and not every time. The expiry is computed from the last reply and the cache lifetime in
+its usage. It is an estimate: about 1 session in 10 shown as 🧊 is in fact still cached. Nothing is shown while a turn runs, nor on the other lanes.
 
 ### Security level
 

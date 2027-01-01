@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from agentlanes import _model
-from agentlanes._model import Entry, asks_you, last_assistant_text, render_event, select_sessions
+from agentlanes._model import (
+    Cache,
+    Entry,
+    asks_you,
+    cache_after,
+    last_assistant_text,
+    render_event,
+    select_sessions,
+)
 from ccrtui import _format
 from ccrtui._format import age
 
@@ -247,6 +256,58 @@ def test_every_bucket_has_an_emoji() -> None:
     assert [(r.id, r.state) for r in rows] == [
         ("", "❔"), ("something_new", "❔"), ("blocked", "❓"), ("failed", "❌"),
         ("review_ready", "⏳"), ("working", "⚙️"), ("completed", "✅")]
+
+
+def _reply(n: int, at: str, **more: object) -> dict[str, Any]:
+    usage = {"cache_read_input_tokens": 200_000, "cache_creation_input_tokens": 600,
+             "cache_creation": {"ephemeral_1h_input_tokens": 600, "ephemeral_5m_input_tokens": 0}}
+    return {"sequence_num": str(n), "created_at": at, "source": "worker",
+            "payload": {"type": "assistant", "message": {"usage": usage}, **more}}
+
+
+def _compacted(n: int) -> dict[str, Any]:  # as the API gives it, seen live
+    return {"sequence_num": str(n), "created_at": "2027-01-01T10:54:00Z", "source": "worker",
+            "payload": {"type": "system", "subtype": "compact_boundary",
+                        "compact_metadata": {"pre_tokens": 325522, "post_tokens": 20052}}}
+
+
+def test_cache_after_replies_and_compactions() -> None:
+    first = cache_after([_reply(1, "2027-01-01T10:00:00Z")], Cache())
+    assert first == Cache("2027-01-01T11:00:00+00:00")
+    assert cache_after([], first) == first, "only init events since: nothing changed"
+    handed = cache_after([_compacted(2)], first)
+    assert handed == Cache(first.until, 20052)
+    assert cache_after([_compacted(2), _reply(1, "2027-01-01T10:00:00Z")], Cache()) == handed
+    assert cache_after([_reply(3, "2027-01-01T12:00:00Z")], handed) == Cache(
+        "2027-01-01T13:00:00+00:00"), "the summary was sent, and is the cached context now"
+
+
+def test_cache_after_ignores_what_is_no_reply_of_the_main_agent() -> None:
+    sub = _reply(2, "2027-01-01T12:00:00Z", parent_tool_use_id="toolu_1")
+    synthetic = _reply(3, "2027-01-01T12:00:00Z", message={"usage": {"input_tokens": 0}})
+    assert cache_after([sub, synthetic], Cache("x", 5)) == Cache("x", 5)
+
+
+def test_cache_of_five_minutes() -> None:
+    short = _reply(1, "2027-01-01T10:00:00Z", message={"usage": {
+        "cache_creation_input_tokens": 9, "cache_creation": {"ephemeral_5m_input_tokens": 9}}})
+    assert cache_after([short], Cache()).until == "2027-01-01T10:05:00+00:00"
+
+
+@pytest.mark.parametrize(("cache", "icon", "said"), [
+    (Cache(), "", ""),
+    (Cache("2027-01-01T12:42:30+00:00"), "", "🔥 cached 42m"),
+    (Cache("2027-01-01T12:00:00+00:00"), "🧊", "🧊 not cached, rewrites 238k"),  # the boundary
+    (Cache("2027-01-01T11:00:00+00:00", 20052), "📝", "📝 handed off, 20k summary"),
+    (Cache("2027-01-01T12:05:00+00:00", 0), "📝", "📝 handed off"),
+])
+def test_cache_shown(cache: Cache, icon: str, said: str) -> None:
+    now = datetime(2027, 1, 1, 12, tzinfo=UTC)
+    row = replace(_model.session_row({"id": "s", "external_metadata": {
+        "context_usage": {"used_tokens": 238405, "max_tokens": 400000}}}), cache=cache)
+    assert _format.cache_icon(cache, now) == icon and _format.cache_state(row, now) == said
+    assert _format.footer(row, now=now) == " · ".join(
+        x for x in ("ctx 238k/400k (60%)", said) if x)
 
 
 def test_footer_line() -> None:
